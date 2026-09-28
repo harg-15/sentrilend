@@ -6,7 +6,7 @@
     <parent>
         <groupId>org.springframework.boot</groupId>
         <artifactId>spring-boot-starter-parent</artifactId>
-        <version>3.2.0</version>
+        <version>4.1.1</version>
         <relativePath/>
     </parent>
     <groupId>com.loanlens</groupId>
@@ -15,13 +15,27 @@
     <name>loanlens</name>
     <description>Loan Portfolio Risk Monitoring and Early Warning System</description>
     <properties>
-        <java.version>17</java.version>
+        <java.version>21</java.version>
         <jjwt.version>0.12.3</jjwt.version>
+        <shedlock.version>7.10.1</shedlock.version>
+        <resilience4j.version>2.3.0</resilience4j.version>
     </properties>
     <dependencies>
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-web</artifactId>
+        </dependency>
+        <!--
+            Boot 4 split RestClientAutoConfiguration (the RestClient.Builder
+            bean resilience/PaymentGatewayClientImpl needs) out of the main
+            autoconfigure jar into its own module — the same pattern already
+            hit with Flyway (spring-boot-starter-flyway) and Cache
+            (spring-boot-starter-cache). Without this, "No qualifying bean
+            of type RestClient$Builder available" at context startup.
+        -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-restclient</artifactId>
         </dependency>
         <dependency>
             <groupId>org.springframework.boot</groupId>
@@ -36,9 +50,95 @@
             <artifactId>spring-boot-starter-validation</artifactId>
         </dependency>
         <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-actuator</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>io.micrometer</groupId>
+            <artifactId>micrometer-registry-prometheus</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-flyway</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.redisson</groupId>
+            <artifactId>redisson-spring-boot-starter</artifactId>
+            <version>4.7.0</version>
+        </dependency>
+        <!--
+            Standard Spring Data Redis, alongside Redisson above: Redisson
+            provides RLock/RRateLimiter (lock/, ratelimit/), which have no
+            equivalent in Spring Data Redis; this starter provides the
+            RedisCacheManager that backs @Cacheable (service/PortfolioService)
+            via Spring's own cache abstraction — the standard, documented
+            path for that, not Redisson's own (much less common) cache
+            integration. Both talk to the same Redis instance independently.
+        -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-data-redis</artifactId>
+        </dependency>
+        <!--
+            Boot 4 moved CacheAutoConfiguration (RedisCacheConfiguration,
+            SimpleCacheConfiguration, etc.) out of spring-boot-autoconfigure
+            into its own module too — same pattern already hit with Flyway
+            (spring-boot-starter-flyway) this project. Without this,
+            @EnableCaching finds no CacheManager at all and every context
+            fails to start — confirmed by a real context-load failure, not
+            found by inspection.
+        -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-cache</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.flywaydb</groupId>
+            <artifactId>flyway-database-postgresql</artifactId>
+        </dependency>
+        <dependency>
             <groupId>org.postgresql</groupId>
             <artifactId>postgresql</artifactId>
             <scope>runtime</scope>
+        </dependency>
+        <dependency>
+            <groupId>net.javacrumbs.shedlock</groupId>
+            <artifactId>shedlock-spring</artifactId>
+            <version>${shedlock.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>net.javacrumbs.shedlock</groupId>
+            <artifactId>shedlock-provider-jdbc-template</artifactId>
+            <version>${shedlock.version}</version>
+        </dependency>
+        <!--
+            Core resilience4j modules only — deliberately not
+            resilience4j-spring-boot3, which pulls in transitive
+            dependencies not independently verified against this Spring
+            Boot version. Circuit breaker/retry/bulkhead are wired
+            programmatically in config/Resilience4jConfig and applied via
+            the documented decorateSupplier composition instead of
+            annotations.
+        -->
+        <dependency>
+            <groupId>io.github.resilience4j</groupId>
+            <artifactId>resilience4j-circuitbreaker</artifactId>
+            <version>${resilience4j.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>io.github.resilience4j</groupId>
+            <artifactId>resilience4j-retry</artifactId>
+            <version>${resilience4j.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>io.github.resilience4j</groupId>
+            <artifactId>resilience4j-bulkhead</artifactId>
+            <version>${resilience4j.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>io.github.resilience4j</groupId>
+            <artifactId>resilience4j-micrometer</artifactId>
+            <version>${resilience4j.version}</version>
         </dependency>
         <dependency>
             <groupId>io.jsonwebtoken</groupId>
@@ -60,11 +160,12 @@
         <dependency>
             <groupId>org.springdoc</groupId>
             <artifactId>springdoc-openapi-starter-webmvc-ui</artifactId>
-            <version>2.3.0</version>
+            <version>3.1.1</version>
         </dependency>
         <dependency>
             <groupId>org.projectlombok</groupId>
             <artifactId>lombok</artifactId>
+            <version>1.18.48</version>
             <optional>true</optional>
         </dependency>
         <dependency>
@@ -82,6 +183,45 @@
             <artifactId>h2</artifactId>
             <scope>test</scope>
         </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-testcontainers</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.testcontainers</groupId>
+            <artifactId>testcontainers-junit-jupiter</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.testcontainers</groupId>
+            <artifactId>testcontainers-postgresql</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <!--
+            Fault-injection testing for PaymentGatewayClientImpl: stubs the
+            simulated gateway's 5xx/timeout responses so the circuit
+            breaker/retry/bulkhead behavior can be proven deterministically,
+            the same way Testcontainers proves the idempotency/locking
+            behavior against real infrastructure rather than mocks.
+        -->
+        <!--
+            wiremock-standalone (shaded über-jar), not the split "wiremock"
+            + "wiremock-jetty12" artifacts: the split form failed at
+            runtime with NoClassDefFoundError on Jetty's own internals
+            (org.eclipse.jetty.io.WriteFlusher$Listener) — wiremock-jetty12
+            doesn't declare that transitive dependency explicitly and it
+            wasn't otherwise on the classpath. Confirmed by actually
+            running the test, not by inspection; the standalone jar avoids
+            the whole transitive-resolution problem by bundling and
+            relocating everything it needs.
+        -->
+        <dependency>
+            <groupId>org.wiremock</groupId>
+            <artifactId>wiremock-standalone</artifactId>
+            <version>3.13.1</version>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
     <build>
         <plugins>
@@ -96,6 +236,45 @@
                         </exclude>
                     </excludes>
                 </configuration>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-compiler-plugin</artifactId>
+                <configuration>
+                    <!--
+                        On this JDK 25 toolchain, javac's implicit classpath-based
+                        ServiceLoader discovery of annotation processors does not pick
+                        up Lombok (confirmed by direct javac reproduction outside
+                        Maven); an explicit annotationProcessorPaths entry is required
+                        for Lombok's getters/builders/etc. to actually be generated.
+                    -->
+                    <annotationProcessorPaths>
+                        <path>
+                            <groupId>org.projectlombok</groupId>
+                            <artifactId>lombok</artifactId>
+                            <version>1.18.48</version>
+                        </path>
+                    </annotationProcessorPaths>
+                </configuration>
+            </plugin>
+            <plugin>
+                <groupId>org.jacoco</groupId>
+                <artifactId>jacoco-maven-plugin</artifactId>
+                <version>0.8.15</version>
+                <executions>
+                    <execution>
+                        <goals>
+                            <goal>prepare-agent</goal>
+                        </goals>
+                    </execution>
+                    <execution>
+                        <id>report</id>
+                        <phase>test</phase>
+                        <goals>
+                            <goal>report</goal>
+                        </goals>
+                    </execution>
+                </executions>
             </plugin>
         </plugins>
     </build>

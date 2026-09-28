@@ -23,6 +23,9 @@ public class LoanInstallment {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
+    // See Repayment.installment for why every relationship field in this
+    // package is excluded from Lombok's generated toString.
+    @ToString.Exclude
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "loan_id", nullable = false)
     private Loan loan;
@@ -47,6 +50,7 @@ public class LoanInstallment {
     @Builder.Default
     private InstallmentStatus status = InstallmentStatus.PENDING;
 
+    @ToString.Exclude
     @OneToMany(mappedBy = "installment", cascade = CascadeType.ALL)
     @Builder.Default
     private List<Repayment> repayments = new ArrayList<>();
