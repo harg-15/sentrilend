@@ -11,6 +11,7 @@ import com.loanlens.repository.*;
 import com.loanlens.scoring.ScoringEngine;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import net.javacrumbs.shedlock.spring.annotation.SchedulerLock;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
@@ -30,6 +31,7 @@ public class ScoringScheduler {
     private final ScoringEngine scoringEngine;
 
     @Scheduled(cron = "0 0 1 * * *")
+    @SchedulerLock(name = "scoringJob", lockAtMostFor = "PT10M", lockAtLeastFor = "PT30S")
     @Transactional
     public void runNightlyScoring() {
         log.info("Starting nightly scoring job");

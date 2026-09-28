@@ -18,6 +18,9 @@ public class RiskAlert {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
+    // See Repayment.installment for why every relationship field in this
+    // package is excluded from Lombok's generated toString.
+    @ToString.Exclude
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "loan_id", nullable = false)
     private Loan loan;
@@ -39,6 +42,7 @@ public class RiskAlert {
     @Builder.Default
     private AlertStatus status = AlertStatus.OPEN;
 
+    @ToString.Exclude
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "assigned_officer_id")
     private User assignedOfficer;

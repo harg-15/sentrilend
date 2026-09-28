@@ -2,6 +2,7 @@ package com.loanlens.exception;
 
 import io.jsonwebtoken.ExpiredJwtException;
 import io.jsonwebtoken.security.SignatureException;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.AccessDeniedException;
@@ -16,6 +17,7 @@ import java.util.HashMap;
 import java.util.Map;
 
 @RestControllerAdvice
+@Slf4j
 public class GlobalExceptionHandler {
 
     @ExceptionHandler(ResourceNotFoundException.class)
@@ -60,6 +62,13 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(Exception.class)
     public ResponseEntity<ErrorResponse> handleGeneral(Exception ex) {
+        // Previously discarded ex entirely — every unanticipated exception
+        // returned an identical generic 500 with zero trace of what
+        // actually happened, anywhere. Found while diagnosing a real Phase
+        // 5 bug: this handler was hiding the actual exception. A caught-all
+        // handler that doesn't log is worse than not having one, in a
+        // system whose whole premise is being observable enough to debug.
+        log.error("Unhandled exception", ex);
         return buildError(HttpStatus.INTERNAL_SERVER_ERROR, "An unexpected error occurred");
     }
 

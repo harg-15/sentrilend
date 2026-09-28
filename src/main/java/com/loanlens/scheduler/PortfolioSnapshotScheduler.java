@@ -7,6 +7,8 @@ import com.loanlens.repository.LoanRepository;
 import com.loanlens.repository.PortfolioSnapshotRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import net.javacrumbs.shedlock.spring.annotation.SchedulerLock;
+import org.springframework.cache.annotation.CacheEvict;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
@@ -23,7 +25,14 @@ public class PortfolioSnapshotScheduler {
     private final PortfolioSnapshotRepository snapshotRepository;
 
     @Scheduled(cron = "0 30 1 * * *")
+    @SchedulerLock(name = "portfolioSnapshotJob", lockAtMostFor = "PT10M", lockAtLeastFor = "PT30S")
     @Transactional
+    // Evicts both PortfolioService cache entries ("latest" and "last30")
+    // so the next read reflects today's new snapshot instead of serving
+    // yesterday's cached one. Harmless no-op if this run skips (snapshot
+    // already existed) — an unnecessary evict just means one extra DB read
+    // on the next request, not a correctness issue.
+    @CacheEvict(cacheNames = "portfolio-snapshot", allEntries = true)
     public void takePortfolioSnapshot() {
         LocalDate today = LocalDate.now();
         if (snapshotRepository.existsBySnapshotDate(today)) {

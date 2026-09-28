@@ -46,6 +46,10 @@ public class Borrower {
     @Column(nullable = false, updatable = false)
     private LocalDateTime createdAt;
 
+    // See Repayment.installment (in this same package) for why every
+    // relationship field across these entities is excluded from Lombok's
+    // generated toString.
+    @ToString.Exclude
     @OneToMany(mappedBy = "borrower", cascade = CascadeType.ALL, fetch = FetchType.LAZY)
     private List<Loan> loans;
 

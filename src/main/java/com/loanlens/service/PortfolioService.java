@@ -5,22 +5,34 @@ import com.loanlens.entity.PortfolioSnapshot;
 import com.loanlens.exception.ResourceNotFoundException;
 import com.loanlens.repository.PortfolioSnapshotRepository;
 import lombok.RequiredArgsConstructor;
+import org.springframework.cache.annotation.Cacheable;
 import org.springframework.stereotype.Service;
 
 import java.util.List;
 
+/**
+ * Read-heavy, write-rarely: a snapshot is written once a day
+ * (PortfolioSnapshotScheduler) but this is read on every portfolio
+ * dashboard load. Cached in Redis (cache name "portfolio-snapshot", see
+ * application.properties for TTL) — the scheduler evicts both entries
+ * (@CacheEvict, allEntries=true) whenever it writes a new snapshot, so a
+ * cached read is never more than one write-cycle stale, and never stale at
+ * all in the common case (nothing changes between daily snapshots).
+ */
 @Service
 @RequiredArgsConstructor
 public class PortfolioService {
 
     private final PortfolioSnapshotRepository snapshotRepository;
 
+    @Cacheable(cacheNames = "portfolio-snapshot", key = "'latest'")
     public PortfolioSummaryResponse getLatestSnapshot() {
         PortfolioSnapshot snapshot = snapshotRepository.findTopByOrderBySnapshotDateDesc()
                 .orElseThrow(() -> new ResourceNotFoundException("No portfolio snapshot available yet"));
         return mapToResponse(snapshot);
     }
 
+    @Cacheable(cacheNames = "portfolio-snapshot", key = "'last30'")
     public List<PortfolioSummaryResponse> getLast30Snapshots() {
         return snapshotRepository.findTop30ByOrderBySnapshotDateDesc().stream()
                 .map(this::mapToResponse).toList();
