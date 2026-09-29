@@ -1,0 +1,22 @@
+package com.sentrilend.dto.request;
+
+import jakarta.validation.constraints.*;
+import lombok.Data;
+import java.math.BigDecimal;
+import java.time.LocalDate;
+
+@Data
+public class RepaymentRequest {
+    @NotNull
+    private Long installmentId;
+    @NotNull @DecimalMin("1.0")
+    private BigDecimal amountPaid;
+    @NotNull
+    private LocalDate paymentDate;
+
+    // Optional. Set by callers that can arrive more than once for the same
+    // real-world event (payment gateway webhook retries, settlement file
+    // re-uploads) so recordRepaymentIdempotent can detect and safely ignore
+    // duplicates. Left null for manual entry via POST /api/repayments.
+    private String externalReferenceId;
+}

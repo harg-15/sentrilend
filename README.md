@@ -1,4 +1,4 @@
-# LoanLens
+# SentriLend
 
 A loan portfolio risk monitoring and bulk settlement ingestion backend, built as a fintech-grade engineering exercise on top of a real domain (loans, repayments, settlements) rather than a toy CRUD app. Every feature below exists because it fixes a specific, real gap — not as a checklist item — and every claim in the metrics table is measured against real infrastructure (Postgres, Redis, Testcontainers), not asserted.
 
@@ -93,7 +93,7 @@ Every number below comes from an actual run against real infrastructure (Postgre
 ## Project structure
 
 ```
-src/main/java/com/loanlens/
+src/main/java/com/sentrilend/
 ├── controller/   REST endpoints, role-gated via @PreAuthorize
 ├── service/      business logic
 ├── repository/   Spring Data JPA

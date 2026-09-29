@@ -1,6 +1,6 @@
-# LoanLens — Architecture
+# SentriLend — Architecture
 
-An explanation of LoanLens: what it is, why each design decision was made, and how the pieces fit together. Written so a reader with general backend experience but no prior exposure to this codebase can follow it end to end. `README.md` has setup and run instructions.
+An explanation of SentriLend: what it is, why each design decision was made, and how the pieces fit together. Written so a reader with general backend experience but no prior exposure to this codebase can follow it end to end. `README.md` has setup and run instructions.
 
 A Kafka-based ingestion pipeline was deliberately evaluated and left out, with the reasoning documented in §10 rather than hidden.
 
@@ -8,7 +8,7 @@ A Kafka-based ingestion pipeline was deliberately evaluated and left out, with t
 
 ## Table of contents
 
-1. What LoanLens is, in plain terms
+1. What SentriLend is, in plain terms
 2. The problem: why a basic CRUD app isn't enough
 3. The domain model, explained field by field
 4. The risk scoring engine, worked through with real numbers
@@ -23,7 +23,7 @@ A Kafka-based ingestion pipeline was deliberately evaluated and left out, with t
 
 ---
 
-## 1. What LoanLens is, in plain terms
+## 1. What SentriLend is, in plain terms
 
 Imagine you work at a bank. The bank has given out thousands of loans — home loans, personal loans, vehicle loans. Every loan has a repayment schedule: the borrower is supposed to pay a fixed EMI (equated monthly installment) every month for the life of the loan.
 
@@ -33,7 +33,7 @@ Two things need to happen continuously:
 
 2. **Payments need to be recorded, accurately, at scale.** When a borrower pays their EMI — usually via a bank auto-debit (NACH mandate) or a payment gateway — that payment needs to be matched to the right installment and recorded. In a real bank, these payments don't arrive one at a time through a web form. They arrive as **bulk settlement files**: at the end of each business day, the payment processor sends a file (or a stream of webhook events) listing every payment that cleared that day, for every borrower. A mid-sized lender might process tens of thousands of these in a single settlement batch. And because payment gateways use "at-least-once" delivery — meaning they retry a webhook if they don't get a fast enough acknowledgment — the same payment event can arrive more than once. If your system isn't built to handle that, you will double-count real money.
 
-LoanLens does both jobs: a **risk scoring engine** for job 1, and a **settlement ingestion pipeline** for job 2. The rest of this document explains both in depth, plus the engineering choices that make job 2 fast, safe under concurrency, and observable.
+SentriLend does both jobs: a **risk scoring engine** for job 1, and a **settlement ingestion pipeline** for job 2. The rest of this document explains both in depth, plus the engineering choices that make job 2 fast, safe under concurrency, and observable.
 
 ---
 
@@ -43,17 +43,17 @@ Here is what goes wrong if you build this system the naive way — as a simple R
 
 **Problem A — it's too slow for the real workload.** If a settlement file has 50,000 rows and your API can only accept one repayment per HTTP request, ingesting one day's settlements means 50,000 sequential HTTP round trips. At even 20ms per request, that's over 16 minutes — for one day's batch, on one lender. This is why the ingestion pipeline needs to accept a whole file and process its rows **concurrently**, not one at a time.
 
-**Problem B — duplicate events cause silent financial errors.** Say a borrower's ₹20,000 EMI payment clears. The gateway sends a webhook to LoanLens. LoanLens is slow to respond (maybe under load), so the gateway's retry logic — which exists specifically because networks are unreliable — sends the *same* webhook again three seconds later. If your repayment-recording code does not recognize "I have already processed this exact payment," it will record ₹20,000 twice, mark the installment as overpaid, and the borrower's account is now wrong. Nobody wrote a bug on purpose; the bug is the *absence* of a specific design choice: **idempotency**, meaning "processing the same event twice has the same effect as processing it once."
+**Problem B — duplicate events cause silent financial errors.** Say a borrower's ₹20,000 EMI payment clears. The gateway sends a webhook to SentriLend. SentriLend is slow to respond (maybe under load), so the gateway's retry logic — which exists specifically because networks are unreliable — sends the *same* webhook again three seconds later. If your repayment-recording code does not recognize "I have already processed this exact payment," it will record ₹20,000 twice, mark the installment as overpaid, and the borrower's account is now wrong. Nobody wrote a bug on purpose; the bug is the *absence* of a specific design choice: **idempotency**, meaning "processing the same event twice has the same effect as processing it once."
 
 **Problem C — concurrent processing needs its own duplicate protection.** Even if you fix Problem B for two *sequential* retries, what about two *concurrent* ones — two threads (or two different app instances behind a load balancer) processing the same event at the exact same moment? Both threads can read "this payment doesn't exist yet" before either one has written it, and both proceed to insert it. This is a **race condition**, and it needs a different fix than problem B's fix (a database constraint alone isn't enough if you want to fail fast instead of relying on a caught exception under high contention — this is exactly why the design uses *two* layers: a fast distributed lock, and a database uniqueness constraint as the final guarantee).
 
-**Problem D — scheduled jobs break silently under horizontal scaling.** LoanLens has two nightly jobs: one recomputes every loan's risk score, one takes a daily portfolio snapshot. In the original codebase, these are `@Scheduled` cron methods with no coordination between instances. Run one instance of the app, and it works fine. Run two instances (which you would do in production, for availability) and now *both* instances run the job at 1 AM, and you get duplicate risk alerts and possibly conflicting snapshot writes. This bug is real, latent, and undetectable in local development — it only shows up in production with more than one instance, which is exactly the kind of bug that is expensive to discover late and cheap to prevent early.
+**Problem D — scheduled jobs break silently under horizontal scaling.** SentriLend has two nightly jobs: one recomputes every loan's risk score, one takes a daily portfolio snapshot. In the original codebase, these are `@Scheduled` cron methods with no coordination between instances. Run one instance of the app, and it works fine. Run two instances (which you would do in production, for availability) and now *both* instances run the job at 1 AM, and you get duplicate risk alerts and possibly conflicting snapshot writes. This bug is real, latent, and undetectable in local development — it only shows up in production with more than one instance, which is exactly the kind of bug that is expensive to discover late and cheap to prevent early.
 
 **Problem E — external dependencies fail, and your system needs to survive that.** A realistic settlement pipeline needs to verify transactions against a payment gateway API — an external call over an unreliable network. If a gateway call hangs and there's no timeout or circuit breaker, that hanging call holds a thread hostage. Enough hanging calls, and every thread in the pool is stuck waiting on a dependency that isn't coming back — the entire application goes down, even though the bug is in someone else's system. This is called **cascading failure**, and it is one of the most common real causes of production outages.
 
 **Problem F — you can't fix what you can't see.** Without metrics, you don't know your ingestion throughput, your queue depth, or your p99 latency. You just have a vague sense that "it feels fine" until it doesn't, and then you have no data to diagnose why.
 
-Every tool and pattern introduced later in this document exists to solve exactly one of these six problems, using LoanLens's real domain — not an abstract example.
+Every tool and pattern introduced later in this document exists to solve exactly one of these six problems, using SentriLend's real domain — not an abstract example.
 
 ---
 
@@ -76,7 +76,7 @@ One loan taken by one borrower. Key fields:
 - `healthScore`: an integer 0–100, computed by the scoring engine (explained in section 4).
 - `assignedOfficer`: which loan officer is responsible for this loan.
 
-When a loan is created, LoanLens **automatically generates its entire repayment schedule** using the standard EMI formula:
+When a loan is created, SentriLend **automatically generates its entire repayment schedule** using the standard EMI formula:
 
 ```
 EMI = P × r × (1+r)^n / ((1+r)^n − 1)
@@ -150,7 +150,7 @@ That score of 82 classifies as `STANDARD` (≥80). If that same borrower misses 
 
 ## 5. How authentication and authorization actually work
 
-LoanLens uses **stateless JWT authentication**. Understanding *why* this shape was chosen, not just that it exists, matters:
+SentriLend uses **stateless JWT authentication**. Understanding *why* this shape was chosen, not just that it exists, matters:
 
 **Why stateless matters.** A traditional session-based login stores "user X is logged in" in server memory or a shared session store. That means every server instance needs access to that session data, which means you need sticky load-balancing or a shared session cache — extra infrastructure, extra failure modes. A JWT (JSON Web Token) instead **encodes the user's identity directly into a signed token that the client holds and sends with every request.** The server doesn't need to remember anything between requests — it just needs to verify the token's signature. This is what "stateless" means, and it's why JWT is the default choice anywhere you expect to run more than one server instance.
 
@@ -242,7 +242,7 @@ The settlement ingestion path — the part that turns this from a CRUD app with 
 
 A virtual thread is cheap enough (kilobytes, not megabytes) that you can create *millions* of them. When a virtual thread blocks on I/O, the JVM automatically unmounts it from its underlying OS "carrier" thread and mounts a *different* virtual thread onto that same carrier — so one OS thread can serve thousands of blocked virtual threads over time, without the application code looking any different from ordinary blocking code. This is why virtual threads matter specifically for I/O-bound work like the settlement pipeline: each row's processing involves a database write, which blocks — and blocking is exactly the scenario virtual threads are built for.
 
-**Role in LoanLens.** Powers the ingestion pipeline's per-record processing, benchmarked directly against a fixed platform-thread pool on the same workload so the improvement is a measured number, not a claim.
+**Role in SentriLend.** Powers the ingestion pipeline's per-record processing, benchmarked directly against a fixed platform-thread pool on the same workload so the improvement is a measured number, not a claim.
 
 ### Spring Boot 4 / Spring Framework 7
 
@@ -276,7 +276,7 @@ Covered in depth in section 5. Industry reason in one line: rolling your own aut
 
 **What it is.** A database migration tool: every schema change is a numbered SQL file (`V1__...sql`, `V2__...sql`), checked into version control, applied in order, and tracked in a history table so Flyway always knows exactly what state a given database is in.
 
-**Why the industry uses it.** Without it, there's no reliable way to know whether a developer's laptop, the test environment, and production all have the same schema. The alternative — Hibernate's `ddl-auto=update`, which LoanLens used before this rebuild — silently and automatically modifies the schema at application startup based on whatever the entity classes currently look like. That's convenient in early prototyping and genuinely dangerous afterward: it can't handle renames correctly (it just adds a new column and leaves the old one), it applies changes with no review step, and two developers can end up with silently different schemas with no record of why.
+**Why the industry uses it.** Without it, there's no reliable way to know whether a developer's laptop, the test environment, and production all have the same schema. The alternative — Hibernate's `ddl-auto=update`, which SentriLend used before this rebuild — silently and automatically modifies the schema at application startup based on whatever the entity classes currently look like. That's convenient in early prototyping and genuinely dangerous afterward: it can't handle renames correctly (it just adds a new column and leaves the old one), it applies changes with no review step, and two developers can end up with silently different schemas with no record of why.
 
 **Role here.** Owns the schema from this rebuild onward. Hibernate is set to `validate` mode — it checks that the entity mappings match the schema Flyway created, but it never modifies anything itself.
 
