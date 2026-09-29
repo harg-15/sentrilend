@@ -1,0 +1,41 @@
+package com.sentrilend.ratelimit;
+
+import lombok.RequiredArgsConstructor;
+import org.redisson.api.RRateLimiter;
+import org.redisson.api.RateType;
+import org.redisson.api.RedissonClient;
+import org.springframework.stereotype.Service;
+
+import java.time.Duration;
+
+/**
+ * Token-bucket rate limiting via Redisson's RRateLimiter — shared across all
+ * app instances (the bucket lives in Redis, not in-process), so the limit
+ * is a real fleet-wide cap, not "N per second per instance." Used to
+ * protect the settlement-upload and repayment-recording endpoints from a
+ * misbehaving or retry-storming client — see web/RateLimitFilter.
+ */
+@Service
+@RequiredArgsConstructor
+public class RedisRateLimiter {
+
+    private static final String KEY_PREFIX = "sentrilend:ratelimit:";
+
+    private final RedissonClient redissonClient;
+
+    /**
+     * @param key              identifies the limiter (typically the route
+     *                         being protected, e.g. "settlements-upload").
+     * @param permitsPerSecond the overall rate across all instances.
+     * @return true if a permit was available and consumed, false if the
+     *         caller should be rejected (HTTP 429).
+     */
+    public boolean tryAcquire(String key, long permitsPerSecond) {
+        RRateLimiter limiter = redissonClient.getRateLimiter(KEY_PREFIX + key);
+        // Idempotent: only actually sets the rate the first time any
+        // instance calls it for this key (Redis holds the configured rate
+        // already after that) — safe to call on every request.
+        limiter.trySetRate(RateType.OVERALL, permitsPerSecond, Duration.ofSeconds(1));
+        return limiter.tryAcquire(1);
+    }
+}
