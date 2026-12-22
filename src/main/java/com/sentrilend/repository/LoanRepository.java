@@ -15,6 +15,8 @@ public interface LoanRepository extends JpaRepository<Loan, Long>, JpaSpecificat
 
     List<Loan> findByBorrowerId(Long borrowerId);
 
+    boolean existsByBorrowerId(Long borrowerId);
+
     List<Loan> findByStatus(LoanStatus status);
 
     List<Loan> findByAssignedOfficerId(Long officerId);

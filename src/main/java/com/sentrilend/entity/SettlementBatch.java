@@ -51,4 +51,12 @@ public class SettlementBatch {
 
     @Column(name = "completed_at")
     private LocalDateTime completedAt;
+
+    // See V5__crash_safe_settlement_batches.sql: which worker owns this
+    // batch right now, and until when.
+    @Column(name = "lease_owner", length = 36)
+    private String leaseOwner;
+
+    @Column(name = "lease_until")
+    private LocalDateTime leaseUntil;
 }

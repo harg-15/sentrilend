@@ -1,6 +1,7 @@
 package com.sentrilend.controller;
 
 import com.sentrilend.dto.response.RiskAlertResponse;
+import com.sentrilend.entity.User;
 import com.sentrilend.enums.AlertStatus;
 import com.sentrilend.service.RiskAlertService;
 import io.swagger.v3.oas.annotations.Operation;
@@ -9,6 +10,7 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
@@ -37,14 +39,14 @@ public class RiskAlertController {
     }
 
     @GetMapping("/officer/{officerId}")
-    @PreAuthorize("hasAnyRole('LOAN_OFFICER', 'RISK_ANALYST', 'ADMIN')")
+    @PreAuthorize("hasAnyRole('RISK_ANALYST', 'ADMIN') or (hasRole('LOAN_OFFICER') and #officerId == principal.id)")
     @Operation(summary = "Get alerts assigned to a loan officer")
     public ResponseEntity<List<RiskAlertResponse>> getAlertsByOfficer(@PathVariable Long officerId) {
         return ResponseEntity.ok(riskAlertService.getAlertsByOfficer(officerId));
     }
 
     @GetMapping("/officer/{officerId}/open")
-    @PreAuthorize("hasAnyRole('LOAN_OFFICER', 'RISK_ANALYST', 'ADMIN')")
+    @PreAuthorize("hasAnyRole('RISK_ANALYST', 'ADMIN') or (hasRole('LOAN_OFFICER') and #officerId == principal.id)")
     @Operation(summary = "Get open alerts for a loan officer")
     public ResponseEntity<List<RiskAlertResponse>> getOpenAlertsByOfficer(@PathVariable Long officerId) {
         return ResponseEntity.ok(riskAlertService.getOpenAlertsByOfficer(officerId));
@@ -62,7 +64,8 @@ public class RiskAlertController {
     @Operation(summary = "Update alert status (acknowledge or resolve)")
     public ResponseEntity<RiskAlertResponse> updateAlertStatus(
             @PathVariable Long alertId,
-            @RequestBody Map<String, String> body) {
+            @RequestBody Map<String, String> body,
+            @AuthenticationPrincipal User currentUser) {
         String rawStatus = body.get("status");
         if (rawStatus == null || rawStatus.isBlank()) {
             throw new BadRequestException("Field 'status' is required");
@@ -74,6 +77,6 @@ public class RiskAlertController {
             throw new BadRequestException("Invalid status value: " + rawStatus + ". Allowed: OPEN, ACKNOWLEDGED, RESOLVED");
         }
         String notes = body.get("notes");
-        return ResponseEntity.ok(riskAlertService.updateAlertStatus(alertId, status, notes));
+        return ResponseEntity.ok(riskAlertService.updateAlertStatus(alertId, status, notes, currentUser));
     }
 }

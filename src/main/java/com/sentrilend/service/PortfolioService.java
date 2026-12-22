@@ -8,7 +8,9 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.cache.annotation.Cacheable;
 import org.springframework.stereotype.Service;
 
+import java.util.ArrayList;
 import java.util.List;
+import java.util.stream.Collectors;
 
 /**
  * Read-heavy, write-rarely: a snapshot is written once a day
@@ -34,8 +36,10 @@ public class PortfolioService {
 
     @Cacheable(cacheNames = "portfolio-snapshot", key = "'last30'")
     public List<PortfolioSummaryResponse> getLast30Snapshots() {
+        // An ArrayList, not Stream.toList(): the cache's JSON serializer leaves
+        // the type off that list's final class, and then can't read it back.
         return snapshotRepository.findTop30ByOrderBySnapshotDateDesc().stream()
-                .map(this::mapToResponse).toList();
+                .map(this::mapToResponse).collect(Collectors.toCollection(ArrayList::new));
     }
 
     private PortfolioSummaryResponse mapToResponse(PortfolioSnapshot s) {

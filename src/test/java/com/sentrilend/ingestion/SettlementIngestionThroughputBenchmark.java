@@ -50,7 +50,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class SettlementIngestionThroughputBenchmark {
 
     private static final int ROWS_PER_CONFIGURATION = 5_000;
-    private static final int PLATFORM_POOL_SIZE = 20;
+    private static final int PLATFORM_POOL_SIZE = 15; // what production uses
     // Matches settlement.ingestion.max-concurrent-db-calls's default in
     // application.properties — see the comment where this is used below.
     private static final int MAX_CONCURRENT_DB_CALLS = 15;
@@ -75,6 +75,10 @@ class SettlementIngestionThroughputBenchmark {
         // executor backs it — otherwise an unbounded virtual-thread
         // fan-out would silently overwhelm the connection pool and skew
         // the comparison.
+        // Warm up first: Java is slow until its hot code is compiled, and
+        // whichever configuration ran first would otherwise look worse.
+        runConcurrently(seedInstallments(loan, "warm"), boundedPlatformThreadPool(), new Semaphore(MAX_CONCURRENT_DB_CALLS));
+
         BenchmarkResult sequential = runSequential(sequentialRows, new Semaphore(MAX_CONCURRENT_DB_CALLS));
         BenchmarkResult platform = runConcurrently(platformRows, boundedPlatformThreadPool(), new Semaphore(MAX_CONCURRENT_DB_CALLS));
         BenchmarkResult virtual = runConcurrently(virtualRows, Executors.newVirtualThreadPerTaskExecutor(), new Semaphore(MAX_CONCURRENT_DB_CALLS));

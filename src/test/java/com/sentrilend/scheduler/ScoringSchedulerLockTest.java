@@ -114,9 +114,13 @@ class ScoringSchedulerLockTest {
         props.put("spring.main.web-application-type", "none");
         props.put("spring.main.banner-mode", "off");
         props.put("jwt.secret", "shedlock-integration-test-secret-key-not-used-for-real-auth");
+        // Command-line arguments, not .properties(...): those are only
+        // defaults, so application.properties would win and this test would
+        // quietly use whatever Postgres is running on localhost.
         return new SpringApplicationBuilder(SentriLendApplication.class)
-                .properties(props)
-                .run();
+                .run(props.entrySet().stream()
+                        .map(e -> "--" + e.getKey() + "=" + e.getValue())
+                        .toArray(String[]::new));
     }
 
     private Long seedLoanThatWillDegradeOnScoring(ConfigurableApplicationContext ctx) {

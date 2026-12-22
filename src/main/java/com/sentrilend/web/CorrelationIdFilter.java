@@ -15,9 +15,8 @@ import java.util.UUID;
 
 /**
  * Stamps every request with a correlation id, before any other filter runs
- * (including auth), so every log line produced while handling it — across
- * synchronous and later asynchronous/Kafka-triggered processing — can be
- * tied back to the request that caused it.
+ * (including auth), so every log line produced on the request's thread can be
+ * tied back to it. Background batch work logs its batch id instead.
  */
 @Component
 @Order(Ordered.HIGHEST_PRECEDENCE)
@@ -33,7 +32,8 @@ public class CorrelationIdFilter extends OncePerRequestFilter {
             FilterChain filterChain) throws ServletException, IOException {
 
         String correlationId = request.getHeader(HEADER_NAME);
-        if (correlationId == null || correlationId.isBlank()) {
+        // It ends up in the logs, so only accept something that looks like an id.
+        if (correlationId == null || !correlationId.matches("[A-Za-z0-9-]{1,64}")) {
             correlationId = UUID.randomUUID().toString();
         }
 

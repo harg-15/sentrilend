@@ -2,19 +2,26 @@ package com.sentrilend.ingestion;
 
 import com.sentrilend.dto.request.RepaymentRequest;
 import com.sentrilend.dto.response.SettlementBatchResponse;
+import com.sentrilend.dto.response.SettlementRowResponse;
 import com.sentrilend.entity.SettlementBatch;
-import com.sentrilend.entity.SettlementRecordFailure;
+import com.sentrilend.entity.SettlementBatchRow;
 import com.sentrilend.enums.SettlementBatchStatus;
+import com.sentrilend.enums.SettlementRowStatus;
+import com.sentrilend.exception.BadRequestException;
 import com.sentrilend.exception.ResourceNotFoundException;
-import com.sentrilend.repository.RepaymentRepository;
 import com.sentrilend.repository.SettlementBatchRepository;
-import com.sentrilend.repository.SettlementRecordFailureRepository;
+import com.sentrilend.repository.SettlementBatchRowRepository;
 import com.sentrilend.service.RepaymentService;
-import jakarta.annotation.PostConstruct;
-import lombok.RequiredArgsConstructor;
+import com.sentrilend.service.RepaymentService.IdempotentResult;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.dao.TransientDataAccessException;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.CannotCreateTransactionException;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -22,186 +29,252 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Semaphore;
-import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * Bulk settlement ingestion: parses a CSV of repayment events and processes
- * every row concurrently through
- * {@link RepaymentService#recordRepaymentIdempotent}, so a duplicate row
- * (the same event appearing twice in a file, or across two uploads) is
- * handled safely rather than double-counted. A single row failing (bad
- * data, unknown installment) does not fail the batch — it's recorded as a
- * {@link SettlementRecordFailure} and processing continues.
+ * Bulk settlement ingestion, in two steps so that a crash loses nothing.
+ * <ol>
+ *   <li>{@link #submitBatch} saves the batch and every row as PENDING in one
+ *       transaction and returns straight away.</li>
+ *   <li>{@link #processBatch} works through the PENDING rows in the
+ *       background, many at a time. Each row's outcome is saved as it
+ *       happens; a bad row is marked FAILED and the rest carry on.</li>
+ * </ol>
+ * If the app dies during step 2, {@link SettlementRecoveryScheduler} calls
+ * {@code processBatch} again and it continues from the rows still PENDING.
  * <p>
- * Rows are submitted to a virtual-thread-per-task executor
- * ({@link com.sentrilend.config.IngestionExecutorConfig}) and awaited via
- * {@link CompletableFuture}. {@link #dbConcurrencyLimiter} bounds how many
- * rows are doing database work at once, independent of how many virtual
- * threads are spawned — without it, a large batch can submit far more
- * concurrent JDBC calls than the connection pool can serve, and most of
- * them simply queue for a connection instead of making progress.
+ * The row executor has a fixed number of threads, fewer than the connection
+ * pool has connections, so a large file can't starve the rest of the app of
+ * database access (see config/IngestionExecutorConfig).
  */
 @Service
 @Slf4j
 public class SettlementIngestionService {
 
     private final SettlementBatchRepository batchRepository;
-    private final SettlementRecordFailureRepository failureRepository;
-    private final RepaymentRepository repaymentRepository;
+    private final SettlementBatchRowRepository rowRepository;
     private final RepaymentService repaymentService;
     private final CsvSettlementParser parser;
-    private final ExecutorService settlementIngestionExecutor;
-
-    @Value("${settlement.ingestion.max-concurrent-db-calls:15}")
-    private int maxConcurrentDbCalls;
-
-    private Semaphore dbConcurrencyLimiter;
+    private final ExecutorService batchExecutor;
+    private final ExecutorService rowExecutor;
+    private final JdbcTemplate jdbcTemplate;
+    private final TransactionTemplate transactionTemplate;
+    private final Set<Long> queued = ConcurrentHashMap.newKeySet();
+    private final int maxRows;
+    private final Duration lease;
 
     public SettlementIngestionService(SettlementBatchRepository batchRepository,
-                                       SettlementRecordFailureRepository failureRepository,
-                                       RepaymentRepository repaymentRepository,
-                                       RepaymentService repaymentService,
-                                       CsvSettlementParser parser,
-                                       ExecutorService settlementIngestionExecutor) {
+                                      SettlementBatchRowRepository rowRepository,
+                                      RepaymentService repaymentService,
+                                      CsvSettlementParser parser,
+                                      ExecutorService settlementBatchExecutor,
+                                      ExecutorService settlementRowExecutor,
+                                      JdbcTemplate jdbcTemplate,
+                                      PlatformTransactionManager transactionManager,
+                                      @Value("${settlement.ingestion.max-rows:10000}") int maxRows,
+                                      @Value("${settlement.ingestion.lease-seconds:60}") long leaseSeconds) {
         this.batchRepository = batchRepository;
-        this.failureRepository = failureRepository;
-        this.repaymentRepository = repaymentRepository;
+        this.rowRepository = rowRepository;
         this.repaymentService = repaymentService;
         this.parser = parser;
-        this.settlementIngestionExecutor = settlementIngestionExecutor;
+        this.batchExecutor = settlementBatchExecutor;
+        this.rowExecutor = settlementRowExecutor;
+        this.jdbcTemplate = jdbcTemplate;
+        this.transactionTemplate = new TransactionTemplate(transactionManager);
+        this.maxRows = maxRows;
+        this.lease = Duration.ofSeconds(leaseSeconds);
     }
 
-    @PostConstruct
-    void initConcurrencyLimiter() {
-        this.dbConcurrencyLimiter = new Semaphore(maxConcurrentDbCalls);
-    }
-
-    public SettlementBatchResponse ingestBatch(String sourceFileName, InputStream fileStream, String createdBy) {
-        List<String> lines = readLines(fileStream);
-        int startIndex = (!lines.isEmpty() && parser.isHeaderLine(lines.get(0))) ? 1 : 0;
-        List<String> dataLines = lines.subList(startIndex, lines.size());
-
-        SettlementBatch batch = SettlementBatch.builder()
-                .sourceFileName(sourceFileName)
-                .status(SettlementBatchStatus.PROCESSING)
-                .totalRecords(dataLines.size())
-                .createdBy(createdBy)
-                .build();
-        batchRepository.save(batch);
-
-        AtomicInteger newlyProcessed = new AtomicInteger();
-        AtomicInteger duplicates = new AtomicInteger();
-        AtomicInteger failed = new AtomicInteger();
-
-        List<CompletableFuture<Void>> futures = new ArrayList<>(dataLines.size());
-        for (int i = 0; i < dataLines.size(); i++) {
-            int rowNumber = startIndex + i + 1; // 1-based, matches the file's real line numbers
-            String line = dataLines.get(i);
-            futures.add(CompletableFuture.runAsync(
-                    () -> processRow(batch.getId(), rowNumber, line, newlyProcessed, duplicates, failed),
-                    settlementIngestionExecutor));
+    /** Saves the file's rows and starts processing in the background. */
+    public SettlementBatchResponse submitBatch(String sourceFileName, InputStream fileStream, String createdBy) {
+        List<SettlementBatchRow> rows = readRows(fileStream);
+        if (rows.isEmpty()) {
+            throw new BadRequestException("The file has no settlement rows");
         }
-        futures.forEach(CompletableFuture::join);
 
-        batch.setProcessedCount(newlyProcessed.get());
-        batch.setDuplicateCount(duplicates.get());
-        batch.setFailedCount(failed.get());
-        batch.setStatus(failed.get() > 0 ? SettlementBatchStatus.COMPLETED_WITH_ERRORS : SettlementBatchStatus.COMPLETED);
-        batch.setCompletedAt(LocalDateTime.now());
-        batchRepository.save(batch);
+        SettlementBatch batch = transactionTemplate.execute(status -> {
+            SettlementBatch saved = batchRepository.saveAndFlush(SettlementBatch.builder()
+                    .sourceFileName(cleanFileName(sourceFileName))
+                    .status(SettlementBatchStatus.RECEIVED)
+                    .totalRecords(rows.size())
+                    .createdBy(createdBy)
+                    .build());
+            // Plain JDBC because Hibernate can't batch inserts that use
+            // IDENTITY ids; this sends thousands of rows in a few round trips.
+            jdbcTemplate.batchUpdate(
+                    "INSERT INTO settlement_batch_rows (batch_id, row_number, raw_line, status) VALUES (?, ?, ?, 'PENDING')",
+                    rows, 1000, (ps, row) -> {
+                        ps.setLong(1, saved.getId());
+                        ps.setInt(2, row.getRowNumber());
+                        ps.setString(3, row.getRawLine());
+                    });
+            return saved;
+        });
 
-        log.info("Settlement batch {} complete: {} total, {} processed, {} duplicate, {} failed",
-                batch.getId(), batch.getTotalRecords(), newlyProcessed.get(), duplicates.get(), failed.get());
+        processInBackground(batch.getId());
+        return toResponse(batch, 0, 0, 0);
+    }
 
-        return mapToResponse(batch);
+    public void processInBackground(Long batchId) {
+        if (!queued.add(batchId)) {
+            return; // already waiting or running here
+        }
+        batchExecutor.execute(() -> {
+            try {
+                processBatch(batchId);
+            } catch (RuntimeException e) {
+                // Rows not finished are still PENDING. The lease runs out and
+                // SettlementRecoveryScheduler tries again.
+                log.error("Settlement batch {} interrupted, will be resumed", batchId, e);
+            } finally {
+                queued.remove(batchId);
+            }
+        });
+    }
+
+    /** Processes a batch's PENDING rows, unless another worker already owns it. */
+    void processBatch(Long batchId) {
+        String owner = UUID.randomUUID().toString();
+        LocalDateTime now = LocalDateTime.now();
+        if (batchRepository.claim(batchId, owner, now, now.plus(lease)) == 0) {
+            return;
+        }
+
+        List<SettlementBatchRow> pending;
+        while (!(pending = rowRepository.findTop500ByBatchIdAndStatusOrderByRowNumber(
+                batchId, SettlementRowStatus.PENDING)).isEmpty()) {
+            CompletableFuture.allOf(pending.stream()
+                    .map(row -> CompletableFuture.runAsync(() -> processRow(row), rowExecutor))
+                    .toArray(CompletableFuture[]::new)).join();
+
+            if (batchRepository.renewLease(batchId, owner, LocalDateTime.now().plus(lease)) == 0) {
+                log.warn("Settlement batch {} was taken over by another worker", batchId);
+                return;
+            }
+        }
+
+        int processed = count(batchId, SettlementRowStatus.PROCESSED);
+        int duplicates = count(batchId, SettlementRowStatus.DUPLICATE);
+        int failed = count(batchId, SettlementRowStatus.FAILED);
+        batchRepository.complete(batchId, owner,
+                failed > 0 ? SettlementBatchStatus.COMPLETED_WITH_ERRORS : SettlementBatchStatus.COMPLETED,
+                processed, duplicates, failed, LocalDateTime.now());
+        log.info("Settlement batch {} complete: {} processed, {} duplicate, {} failed",
+                batchId, processed, duplicates, failed);
+    }
+
+    private void processRow(SettlementBatchRow row) {
+        try {
+            SettlementRow parsed = parser.parseLine(row.getRawLine());
+            RepaymentRequest request = new RepaymentRequest();
+            request.setInstallmentId(parsed.installmentId());
+            request.setAmountPaid(parsed.amountPaid());
+            request.setPaymentDate(parsed.paymentDate());
+            request.setExternalReferenceId(parsed.externalTransactionId());
+
+            IdempotentResult result = repaymentService.recordRepaymentIdempotent(request,
+                    () -> rowRepository.finishRow(row.getId(), SettlementRowStatus.PROCESSED, null));
+            if (result.duplicate()) {
+                rowRepository.finishRow(row.getId(), SettlementRowStatus.DUPLICATE, null);
+            }
+        } catch (TransientDataAccessException | DataAccessResourceFailureException
+                 | CannotCreateTransactionException e) {
+            // The database is struggling, which isn't the row's fault. Leave
+            // it PENDING and stop, so it is retried rather than marked FAILED.
+            throw e;
+        } catch (IllegalArgumentException | BadRequestException | ResourceNotFoundException e) {
+            // Our own messages, written for the person who uploaded the file.
+            rowRepository.finishRow(row.getId(), SettlementRowStatus.FAILED, shorten(e.getMessage(), 1000));
+        } catch (Exception e) {
+            // Anything else may contain internals such as SQL: log it only.
+            log.error("Settlement batch {} row {} failed", row.getBatchId(), row.getRowNumber(), e);
+            rowRepository.finishRow(row.getId(), SettlementRowStatus.FAILED, "This row could not be processed");
+        }
     }
 
     public SettlementBatchResponse getBatch(Long id) {
-        SettlementBatch batch = batchRepository.findById(id)
+        return toResponse(findBatch(id));
+    }
+
+    public List<SettlementBatchResponse> getRecentBatches() {
+        return batchRepository.findTop20ByOrderByIdDesc().stream().map(this::toResponse).toList();
+    }
+
+    public List<SettlementRowResponse> getFailures(Long id) {
+        findBatch(id);
+        return rowRepository.findTop100ByBatchIdAndStatusOrderByRowNumber(id, SettlementRowStatus.FAILED).stream()
+                .map(r -> new SettlementRowResponse(r.getRowNumber(), r.getRawLine(), r.getErrorMessage()))
+                .toList();
+    }
+
+    private SettlementBatch findBatch(Long id) {
+        return batchRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Settlement batch not found: " + id));
-        return mapToResponse(batch);
     }
 
-    /**
-     * {@code alreadySeen} is a pre-check read taken before the idempotent
-     * insert runs, so the processed/duplicate counts below are a
-     * best-effort classification, not a correctness mechanism: if the same
-     * external reference appears twice within one batch and both rows are
-     * processed concurrently, both pre-checks can race and see "not yet
-     * present," in which case both get counted as processed rather than one
-     * processed and one duplicate. The database itself is never affected —
-     * {@code recordRepaymentIdempotent} still resolves the race to a single
-     * row — only this batch-level reporting can be off by one in that
-     * narrow case. Duplicates across separate uploads are unaffected.
-     */
-    private void processRow(Long batchId, int rowNumber, String line,
-                             AtomicInteger newlyProcessed, AtomicInteger duplicates, AtomicInteger failed) {
-        dbConcurrencyLimiter.acquireUninterruptibly();
-        try {
-            SettlementRow row = parser.parseLine(line);
-
-            boolean alreadySeen = repaymentRepository
-                    .findByInstallmentIdAndExternalReferenceId(row.installmentId(), row.externalTransactionId())
-                    .isPresent();
-
-            RepaymentRequest request = new RepaymentRequest();
-            request.setInstallmentId(row.installmentId());
-            request.setAmountPaid(row.amountPaid());
-            request.setPaymentDate(row.paymentDate());
-            request.setExternalReferenceId(row.externalTransactionId());
-
-            repaymentService.recordRepaymentIdempotent(request);
-
-            if (alreadySeen) {
-                duplicates.incrementAndGet();
-            } else {
-                newlyProcessed.incrementAndGet();
-            }
-        } catch (Exception e) {
-            failed.incrementAndGet();
-            SettlementRecordFailure failure = SettlementRecordFailure.builder()
-                    .batch(batchRepository.getReferenceById(batchId))
-                    .rowNumber(rowNumber)
-                    .rawLine(line)
-                    .errorMessage(e.getMessage())
-                    .build();
-            failureRepository.save(failure);
-            log.warn("Settlement batch {} row {} failed: {}", batchId, rowNumber, e.getMessage());
-        } finally {
-            dbConcurrencyLimiter.release();
-        }
+    private int count(Long batchId, SettlementRowStatus status) {
+        return Math.toIntExact(rowRepository.countByBatchIdAndStatus(batchId, status));
     }
 
-    private List<String> readLines(InputStream fileStream) {
-        List<String> lines = new ArrayList<>();
+    /** Row numbers match the file's real line numbers; blank lines and the header are skipped. */
+    private List<SettlementBatchRow> readRows(InputStream fileStream) {
+        List<SettlementBatchRow> rows = new ArrayList<>();
         try (BufferedReader reader = new BufferedReader(new InputStreamReader(fileStream, StandardCharsets.UTF_8))) {
             String line;
+            int lineNumber = 0;
             while ((line = reader.readLine()) != null) {
-                if (!line.isBlank()) {
-                    lines.add(line);
+                lineNumber++;
+                // Excel puts an invisible byte-order mark at the start of a
+                // CSV, and Postgres text can't store NUL characters.
+                line = line.replace("\uFEFF", "").replace("\u0000", "");
+                if (line.isBlank() || (rows.isEmpty() && parser.isHeaderLine(line))) {
+                    continue;
                 }
+                if (rows.size() == maxRows) {
+                    throw new BadRequestException("The file has more than " + maxRows + " rows; split it up");
+                }
+                rows.add(SettlementBatchRow.builder().rowNumber(lineNumber).rawLine(line).build());
             }
         } catch (IOException e) {
             throw new UncheckedIOException("Failed to read settlement file", e);
         }
-        return lines;
+        return rows;
     }
 
-    private SettlementBatchResponse mapToResponse(SettlementBatch b) {
+    private static String cleanFileName(String name) {
+        return name == null || name.isBlank() ? "upload.csv" : shorten(name, 255);
+    }
+
+    private static String shorten(String text, int max) {
+        return text == null || text.length() <= max ? text : text.substring(0, max);
+    }
+
+    /** Finished batches carry their final counts; unfinished ones are counted live. */
+    private SettlementBatchResponse toResponse(SettlementBatch b) {
+        if (b.getCompletedAt() != null) {
+            return toResponse(b, b.getProcessedCount(), b.getDuplicateCount(), b.getFailedCount());
+        }
+        return toResponse(b, count(b.getId(), SettlementRowStatus.PROCESSED),
+                count(b.getId(), SettlementRowStatus.DUPLICATE), count(b.getId(), SettlementRowStatus.FAILED));
+    }
+
+    private SettlementBatchResponse toResponse(SettlementBatch b, int processed, int duplicates, int failed) {
         return SettlementBatchResponse.builder()
                 .id(b.getId())
                 .sourceFileName(b.getSourceFileName())
                 .status(b.getStatus())
                 .totalRecords(b.getTotalRecords())
-                .processedCount(b.getProcessedCount())
-                .duplicateCount(b.getDuplicateCount())
-                .failedCount(b.getFailedCount())
+                .processedCount(processed)
+                .duplicateCount(duplicates)
+                .failedCount(failed)
                 .createdAt(b.getCreatedAt())
                 .completedAt(b.getCompletedAt())
                 .build();

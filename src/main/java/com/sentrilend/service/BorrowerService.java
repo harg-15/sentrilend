@@ -6,6 +6,7 @@ import com.sentrilend.entity.Borrower;
 import com.sentrilend.exception.BadRequestException;
 import com.sentrilend.exception.ResourceNotFoundException;
 import com.sentrilend.repository.BorrowerRepository;
+import com.sentrilend.repository.LoanRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -16,6 +17,7 @@ import java.util.List;
 public class BorrowerService {
 
     private final BorrowerRepository borrowerRepository;
+    private final LoanRepository loanRepository;
 
     @Transactional
     public BorrowerResponse createBorrower(BorrowerRequest request) {
@@ -74,6 +76,10 @@ public class BorrowerService {
     public void deleteBorrower(Long id) {
         if (!borrowerRepository.existsById(id)) {
             throw new ResourceNotFoundException("Borrower not found: " + id);
+        }
+        // Deleting a borrower would take their loans and payment records along.
+        if (loanRepository.existsByBorrowerId(id)) {
+            throw new BadRequestException("This borrower has loans, so their record must be kept");
         }
         borrowerRepository.deleteById(id);
     }

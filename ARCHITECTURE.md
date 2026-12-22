@@ -163,7 +163,9 @@ SentriLend uses **stateless JWT authentication**. Understanding *why* this shape
 5. `SecurityConfig` wires this filter to run *before* Spring Security's own default authentication filter, and marks the session policy `STATELESS` — explicitly telling Spring "do not create or use an HTTP session," which is what makes the whole thing actually stateless in practice, not just in theory.
 6. Every controller method is annotated with `@PreAuthorize("hasAnyRole('LOAN_OFFICER','ADMIN')")` (or similar) — method-level authorization checked *after* authentication, per endpoint, based on the authenticated user's role.
 
-**What's missing today, and why it's being added.** The current system checks *role* (can this kind of user call this endpoint at all) but does not enforce *ownership* — e.g., a `LOAN_OFFICER` querying `?officerId=7` doesn't actually get checked against their own id; it's just a filter parameter. The audit-logging interceptor (section 8, "web layer plumbing") is a first step toward closing that gap: it records who did what, so at minimum every mutating action is traceable, which is a real regulatory expectation for a lending system.
+**Creating users is admin-only.** The request chooses the role, so a public sign-up would let anyone become an admin. The first admin comes from the `ADMIN_USERNAME` and `ADMIN_PASSWORD` environment variables.
+
+**Role checks aren't enough on their own.** Loan officers can only read and change alerts assigned to them; asking for another officer's returns 403. Loans and borrowers are deliberately visible to all staff. Disabling a user takes effect on their next request, because the account is loaded and checked each time, even if their token hasn't expired.
 
 ---
 
@@ -181,7 +183,7 @@ CorrelationIdFilter → RateLimitFilter → JwtAuthFilter → Spring Security (@
                                               ┌────────────────┬───────────────┬──────────────┤
                                               ▼                ▼               ▼              ▼
                                        Spring Data JPA   ScoringEngine   Redis (cache/    Resilience4j
-                                              │                          lock/rate-limit)  (payment gateway)
+                                              │                          rate limits)      (payment gateway)
                                               ▼
                                          PostgreSQL
 
@@ -191,58 +193,52 @@ Two @Scheduled cron jobs, ShedLock-protected against duplicate cross-instance ru
   01:30 — PortfolioSnapshotScheduler: aggregate the day's portfolio snapshot
 ```
 
-The settlement ingestion path — the part that turns this from a CRUD app with a scoring feature into a system that demonstrates real backend engineering — handles bulk repayment files:
+Bulk settlement files take a different path, built so that a crash loses nothing:
 
 ```
-                    Settlement CSV upload (bulk, from a payment gateway/NACH file)
-                                          │
-                                          ▼
-                              ┌───────────────────────┐
-                              │  Parse & validate rows │
-                              └───────────┬───────────┘
-                                          ▼
-                     ┌────────────────────────────────────┐
-                     │ One virtual thread per row, bounded  │
-                     │ by a semaphore sized to the DB pool  │  ← solves Problem A (throughput,
-                     └────────────────────┬─────────────────┘    without overwhelming Postgres)
-                                          ▼
-                     ┌────────────────────────────────────┐
-                     │ Redis lock check on (installmentId,  │
-                     │ externalReferenceId) — fast-path dedup│ ← solves Problem C (fast path)
-                     └────────────────────┬─────────────────┘
-                                          ▼
-                     ┌────────────────────────────────────┐
-                     │ recordRepaymentIdempotent(): DB       │
-                     │ unique constraint on the same pair    │  ← solves Problem B & C (final,
-                     │ is the last, unbypassable guarantee   │     unbypassable guarantee)
-                     └────────────────────┬─────────────────┘
-                             success ◄─────┴─────► failure
-                               │                      │
-                               ▼                      ▼
-                    installment/loan updated   recorded as a SettlementRecordFailure,
-                                                batch continues for every other row
+Upload ──► save the batch and every row as PENDING ──► 202 Accepted, with a batch id
+           (one transaction)                            (the page then polls for progress)
+                     │
+                     ▼
+           claim the batch: one atomic UPDATE sets an owner and a 60 s lease
+                     │
+                     ▼
+           take 500 PENDING rows ──► row threads (15) ──► each row, in ONE transaction:
+                     ▲                                      lock the installment
+                     │                                      already recorded? → DUPLICATE
+              renew the lease                               insert payment, update installment
+                     │                                      mark the row PROCESSED
+                     └───────────── until none are left ──► save totals, release the batch
+
+Every 15 s, on every instance: unfinished batches whose lease has run out are claimed again.
 ```
 
 **Why each step exists, specifically:**
 
-- **Virtual threads, one per row, bounded by a semaphore** solve the throughput problem without the failure mode a naive unbounded fan-out has: virtual threads remove the OS-thread cost of concurrency, but a downstream *pooled* resource (the database connection pool) is still a fixed size, so an explicit semaphore caps how many rows are doing database work at once, independent of how many virtual threads exist.
-- **The Redis lock check** exists purely for speed: catching a duplicate before it ever reaches Postgres is cheaper than catching it via a failed database write and an exception-handling path, especially under concurrent load where many duplicate attempts might pile up on the database layer at once.
+- **Saving rows before processing them** means an upload that was accepted can't be forgotten. The rows still PENDING are exactly the work that is left.
+- **Marking the row in the payment's own transaction** means there is no moment where a payment exists but its row still says PENDING, or the other way round. After a crash the counts are exact.
+- **The lease** answers "is anyone still working on this?" without asking the worker, which may be dead. A live worker keeps renewing it; a dead one can't. If a worker was only slow and another took over, both may try the same row, and the payment is still recorded once because of the two checks below.
+- **A fixed number of row threads**, fewer than the database connection pool has connections, keeps a large file from starving the rest of the app.
+- **Locking the installment row** (`SELECT ... FOR UPDATE`) makes two part-payments for one installment add up. Without it, each could read the total before the other committed, and a fully paid installment would stay "partially paid".
 - **The database unique constraint** is the guarantee that actually cannot be bypassed. Redis is fast but not infallible — a lock can be lost to a crash or network partition — so the database constraint is the backstop that makes duplicate insertion structurally impossible, not just unlikely. Two layers, not redundancy for its own sake: one optimizes for speed, the other guarantees correctness.
-- **Per-row failure isolation** means one bad row in a large file (bad data, an unknown installment) doesn't fail the whole batch — it's recorded and processing continues, which is what "partial failure tolerance" means in practice.
+- **Per-row failure isolation** means one bad row in a large file (bad data, an unknown installment) doesn't fail the whole batch — it is marked FAILED with the reason and the rest continue, which is what "partial failure tolerance" means in practice.
 
 ---
 
 ## 7. Every tool: what it is, why the industry uses it, how it works, and its exact job here
 
-### Java 21 and virtual threads
+### Java 21, and why ingestion does not use virtual threads
 
-**What it is.** Java 21 is a long-term-support release. Its headline feature for backend systems is *virtual threads*: lightweight threads managed by the JVM instead of the operating system.
+**What virtual threads are.** Threads managed by the JVM instead of the operating system. When one blocks on I/O it is unmounted from its OS "carrier" thread, so a few carriers can serve thousands of blocked threads.
 
-**Why it matters, mechanically.** A traditional ("platform") thread is backed 1:1 by an OS thread, which is expensive to create (megabytes of stack, kernel scheduling overhead) — which is why applications use bounded thread *pools* rather than creating a thread per task. But when a platform thread blocks on I/O (waiting for a database, a network call, a file), it sits idle, still consuming that OS thread, doing nothing. If you have 10,000 concurrent I/O-bound tasks and a pool of 200 threads, 9,800 tasks simply queue and wait, even though the CPU itself is barely being used — the bottleneck is thread *count*, not compute.
+**Role here.** The first version ran one virtual thread per file row, with a semaphore limiting database use. It was replaced by a fixed pool of ordinary threads, for two reasons:
 
-A virtual thread is cheap enough (kilobytes, not megabytes) that you can create *millions* of them. When a virtual thread blocks on I/O, the JVM automatically unmounts it from its underlying OS "carrier" thread and mounts a *different* virtual thread onto that same carrier — so one OS thread can serve thousands of blocked virtual threads over time, without the application code looking any different from ordinary blocking code. This is why virtual threads matter specifically for I/O-bound work like the settlement pipeline: each row's processing involves a database write, which blocks — and blocking is exactly the scenario virtual threads are built for.
+1. **They were no faster.** The limit is the number of database connections, not the number of threads. See the benchmark in the README.
+2. **They hung.** In a one-CPU container on Java 21, 9,000-row uploads stopped partway in 2 of 7 runs. The thread dump showed virtual threads stuck on locks inside the Redis client, with the only carrier thread busy, while others held open database transactions. It never showed up on a laptop with many cores.
 
-**Role in SentriLend.** Powers the ingestion pipeline's per-record processing, benchmarked directly against a fixed platform-thread pool on the same workload so the improvement is a measured number, not a claim.
+Virtual threads suit work that waits on many independent things. This work waits on 15 connections.
+
+---
 
 ### Spring Boot 4 / Spring Framework 7
 
@@ -282,11 +278,11 @@ Covered in depth in section 5. Industry reason in one line: rolling your own aut
 
 ### Redis
 
-**What it is.** An in-memory key-value store. Extremely fast (sub-millisecond) because it lives in RAM, and — unlike Postgres — is treated as *losable*: if Redis restarts and loses its data, the application should degr4de, not corrupt.
+**What it is.** An in-memory key-value store. Extremely fast (sub-millisecond) because it lives in RAM, and — unlike Postgres — is treated as *losable*: if Redis restarts and loses its data, the application should degrade, not corrupt.
 
 **Why the industry uses it.** Three distinct, common uses: (1) caching data that's expensive to compute or query but doesn't need to be perfectly fresh, (2) rate limiting — counting requests within a time window fast enough to check on every single request, and (3) distributed locking — coordinating "only one of my many server instances should do this right now" across a fleet of machines that don't share memory.
 
-**Role here.** All three: caches the portfolio snapshot (read constantly, only written once a day, so caching it removes nearly all database load for that endpoint); rate-limits the settlement upload endpoint against a misbehaving or malicious retry storm; provides the fast-path duplicate-repayment lock described in section 7.
+**Role here.** The first two. It caches the portfolio snapshot, which is read often and written once a day, and it rate-limits logins, payments and file uploads across all instances. If Redis goes down the app keeps working: snapshots are read from Postgres and rate limiting pauses. It used to hold a lock for duplicate payments as well; see section 10 for why that was removed.
 
 ### ShedLock
 
@@ -304,15 +300,15 @@ Covered in depth in section 5. Industry reason in one line: rolling your own aut
 
 **Role here.** Wraps the payment-gateway verification call. Proven with WireMock tests that simulate a failing dependency and show the measured difference in behavior — success rate, and whether the circuit breaker actually opens — with versus without the wrapper.
 
-### Spring Actuator + Micrometer, Prometheus, Grafana
+### Spring Actuator + Micrometer, Prometheus
 
-**What they are.** Actuator exposes health and metrics endpoints out of the box. Micrometer is a vendor-neutral instrumentation API — you record a metric once, and it can be exported to any monitoring backend. Prometheus periodically scrapes those metrics and stores them as a time series. Grafana turns that time series into dashboards.
+**What they are.** Actuator exposes health and metrics endpoints out of the box. Micrometer is a vendor-neutral instrumentation API — you record a metric once, and it can be exported to any monitoring backend. Prometheus periodically scrapes those metrics and stores them as a time series.
 
 **Why the industry uses them.** You cannot operate what you cannot see. Without measured metrics, "the system is slow" is a feeling, not a fact — you don't know *which* part is slow, *how* slow, or whether a change actually helped. Section 9 goes into this in more depth, because it's a commonly misunderstood point.
 
-**Role here.** Custom metrics for ingestion throughput, scoring job duration, cache hit ratio, circuit breaker state, retry attempts, and bulkhead saturation — the numbers that back every performance claim this project makes.
+**Role here.** `/actuator/prometheus` (admins only) exposes the framework's HTTP, JVM, connection-pool and cache metrics, plus Resilience4j's circuit breaker state, retry attempts and bulkhead saturation.
 
-### Testing: JUnit 5, Mockito, Testcontainers, WireMock, Awaitility, k6
+### Testing: JUnit 5, Mockito, Testcontainers, WireMock, Awaitility
 
 Each of these tools exists to answer a different question about correctness, and using all of them together (rather than just one) is itself a deliberate choice:
 
@@ -320,7 +316,6 @@ Each of these tools exists to answer a different question about correctness, and
 - **Testcontainers** answers a different question: "does this code behave correctly against the *real* infrastructure it will run against in production?" A unit test that mocks the database can pass while the real SQL query it never actually ran is subtly broken. Testcontainers starts a real Postgres inside Docker, just for the duration of one test run, so integration tests exercise real behavior instead of a simplified stand-in.
 - **WireMock** answers: "does my failure-handling code actually work when a dependency fails?" You cannot reliably ask a real external API to return a 500 error or hang for 30 seconds on demand — WireMock is a fake HTTP server you fully control, so you can simulate exactly the failure you want to test against.
 - **Awaitility** answers a purely practical async-testing question: "how do I assert on something that becomes true eventually, without writing a flaky `Thread.sleep(2000)` and hoping 2 seconds was enough?" It polls a condition until it's true or a timeout is hit.
-- **k6** answers: "what actually happens under load?" — turning "it feels fast" into a measured number (requests/sec, latency percentiles) and revealing the exact point where a system starts to degrade.
 
 **Role here.** Unit tests for every service and scoring strategy (fast, no infrastructure). Integration tests — including the deterministic tests that reproduce the duplicate-repayment race condition and the un-locked-scheduler bug — run against real Testcontainers-backed Postgres. WireMock proves the resilience wrappers actually work.
 
@@ -330,7 +325,7 @@ Each of these tools exists to answer a different question about correctness, and
 
 **Why this distinction matters here.** Something that must apply to *every single request*, including ones that get rejected before ever reaching a controller (like an unauthenticated request or a rate-limited one), belongs in a Filter — which is why the existing JWT check, and the new correlation-ID and rate-limiting logic, are filters. Something that needs to know the outcome of a specific controller call — like an audit log that records what action actually happened and whether it succeeded — fits better as an interceptor, because it can hook `afterCompletion`, after the controller has run and the response status is known.
 
-**Role here.** `JwtAuthFilter` authenticates every request. `CorrelationIdFilter` generates a unique ID for each request and attaches it to the logging context (MDC), so every log line produced while handling that request — across the virtual threads processing a settlement batch concurrently — can be tied back to the one request that caused it. `RateLimitFilter` rejects requests over the configured rate before they reach a controller. `AuditLoggingInterceptor` records who did what, on every mutating endpoint — a real compliance expectation for a system handling loan and repayment data.
+**Role here.** `JwtAuthFilter` authenticates every request. `CorrelationIdFilter` generates a unique ID for each request and attaches it to the logging context (MDC), so every log line produced while handling that request on the request's thread can be tied back to the one request that caused it. `RateLimitFilter` rejects requests over the configured rate before they reach a controller. `AuditLoggingInterceptor` records who did what, on every mutating endpoint — a real compliance expectation for a system handling loan and repayment data.
 
 ---
 
@@ -344,7 +339,7 @@ Each of these tools exists to answer a different question about correctness, and
 
 **The Java Memory Model** governs what one thread is guaranteed to see of another thread's writes. Two threads can genuinely disagree about a value's current state unless there is a defined *happens-before* relationship between them (a lock, a volatile field, a proper synchronization point) — this is why `volatile` alone is not a substitute for a lock: it guarantees visibility of a single variable's value, not atomicity of a multi-step operation like "read, then conditionally write."
 
-**Bounded resources.** An unbounded queue accepting work faster than it can be processed doesn't fail cleanly — it just grows, consuming more and more memory, until the process runs out and crashes in a way that's hard to diagnose after the fact. Every queue and thread pool in this design has an explicit bound, and a defined behavior for what happens when that bound is hit (reject, block, or shed load) — chosen deliberately, not left as whatever the default happens to be.
+**Bounded resources.** An unbounded queue accepting work faster than it can be processed doesn't fail cleanly — it just grows, consuming more and more memory, until the process runs out and crashes in a way that's hard to diagnose after the fact. Here the bounds sit at the edges: a file has at most 10,000 rows and 2 MB, a batch queues at most 500 rows at a time, thread counts are fixed, and uploads are rate limited.
 
 **Deterministic concurrency testing.** You cannot reliably reproduce a race condition by just "running it a lot and hoping it happens." This project uses `CountDownLatch` to force two threads to start at *exactly* the same moment in a test, making a race reproducible on demand — which is also what makes "write a failing test, then fix the bug, watch the same test pass" a real, provable story instead of an anecdote.
 
@@ -358,23 +353,23 @@ Here's the misunderstanding these tools fix. Suppose the settlement ingestion en
 
 **Without metrics, you're debugging blind.** If a request is slow, is it the database? A circuit breaker stuck open? A cold Redis cache? Without instrumentation at each of those points, "something is slow" gives you no next step. With Actuator/Micrometer exposing a metric at each stage, and Prometheus storing the history, a slowdown shows up as "cache hit ratio dropped to 40%" or "circuit breaker opened at 14:02" — an actual, specific, actionable fact.
 
-This is also why every performance claim this project makes is backed by a measured number from k6 and Grafana, not a description of the code's design. "I added virtual threads" is a design decision. "Throughput went from 42 records/sec to 1,450 records/sec, measured with k6 against the same 50,000-row file" is evidence.
+This is also why every performance claim in this project comes from a benchmark in the repository that anyone can run again (`SettlementIngestionThroughputBenchmark`), not from a description of the design.
 
 ---
 
 ## 10. Design decisions and trade-offs
 
-**Idempotency is two layers, not one.** A pre-check read handles the common non-concurrent retry cheaply; a database `UNIQUE` constraint is the guarantee that actually holds under concurrency, since two concurrent calls can both pass a pre-check before either has committed. A Redis lock sits in front of both as a fast-path optimization — under contention, the losing caller finds out from Redis in under a millisecond instead of racing a doomed insert against Postgres — but the database constraint remains the correctness guarantee whether or not Redis is available. Correctness and speed are deliberately separated: one layer can fail without the other becoming wrong.
+**Postgres alone prevents duplicate payments.** Each payment locks its installment row, checks whether the reference is already recorded, and a `UNIQUE` constraint backs that up. There used to be a Redis lock in front as a speed-up. It was removed because it added work to every payment, and when Redis was slow or down it delayed or failed payments that the database could have handled on its own.
 
 **Database-level guarantees are tested against the real database, not H2.** H2's in-memory engine does not serialize two concurrent transactions against the same not-yet-committed unique-index entry the way Postgres does — a test proving a `UNIQUE` constraint holds under concurrency can pass on H2 and still be meaningless, because H2 simply isn't strict enough to catch the bug the test is supposed to catch. Any test whose entire point is a database-level guarantee (a constraint, a lock, an isolation-level behavior) runs against Testcontainers-Postgres instead.
 
-**Virtual threads need an explicit concurrency bound on the resource they actually contend for.** Virtual threads remove the OS-thread cost of concurrency, but they do nothing about a downstream *pooled* resource — the database connection pool is still a fixed size. An unbounded virtual-thread-per-task fan-out over a large batch will spawn far more concurrent database calls than the pool can serve, and most of them simply queue for a connection instead of making progress. A `Semaphore` sized independently of the executor is what actually bounds concurrent database work; the executor choice and the concurrency bound are two separate decisions.
+**The thread count is tied to the connection pool.** More threads than connections only means more threads waiting for a connection. The row pool is kept smaller than the connection pool so web requests always have connections left.
 
 **Resilience4j is wired with its core config API directly, not a Spring Boot starter.** Composing the circuit breaker, retry and bulkhead programmatically (`Retry ∘ CircuitBreaker ∘ Bulkhead ∘ call`, resilience4j's documented order) avoids depending on a starter whose transitive dependencies aren't independently verified against this Spring Boot version, and keeps the composition visible in one place rather than spread across annotations.
 
-**A benchmark's first number is a question, not an answer.** Measuring virtual threads against a fixed thread pool for the ingestion path took three corrections before the comparison was trustworthy: an unbounded semaphore-free run showed virtual threads losing badly (the real bug was connection-pool exhaustion, not the executor); a "fixed" version that bypassed the semaphore entirely showed the same wrong result for a different reason; and timing tasks from when they *start running* rather than from submission hid a bounded thread pool's queueing delay, making virtual threads look far worse than they were. The final, fair numbers — both executors bounded by the same semaphore, both timed from submission — showed comparable throughput, with virtual threads kept as the production choice because the real concurrency limit is the semaphore, tied to an actual resource, not a thread count baked into the executor.
+**A benchmark's first number is a question, not an answer.** Comparing executors took three corrections before it was fair: an unbounded run was really measuring connection-pool exhaustion; a second version accidentally skipped the limit; and timing tasks from when they *start* instead of when they are submitted hid the time spent queueing. Once fair, both kinds of thread performed about the same, and the simpler one was kept.
 
-**A Kafka-based ingestion pipeline was evaluated and deliberately not built.** It would add real durability guarantees — a settlement batch surviving a mid-processing crash — at the cost of real operational surface: partitioning, consumer groups, a dead-letter topic, broker fault-injection testing. That cost isn't justified once the actual correctness properties (idempotency, no duplicate processing, no lost updates) are already proven without a broker. It remains a natural next step if the project's scope changes, not a gap in what's here.
+**Kafka was considered and left out.** Its main benefit here would be surviving a crash mid-batch. Postgres already holds the payments, so keeping the rows and a lease there gives the same guarantee without another system to run. Kafka would earn its place if several services needed to consume the same events.
 
 ---
 
@@ -386,7 +381,7 @@ Read in this order; each step gives you the context the next one assumes.
 2. **The domain**: `entity/`, then `scoring/ScoringEngine.java` and its four strategies (section 4 above walks through the math).
 3. **JWT auth & Spring Security**: `JwtAuthFilter`, `SecurityConfig` (section 5 above).
 4. **SQL migrations with Flyway**: why versioned schema changes replace `ddl-auto=update`.
-5. **Concurrency fundamentals**: threads vs. virtual threads, bounded thread pools, the Java Memory Model basics (section 8).
+5. **Concurrency fundamentals**: threads, bounded thread pools, the Java Memory Model basics (section 8).
 6. **Idempotency and distributed locking**: why the same event arriving twice must never be double-processed, and the two independent layers that guarantee it here.
 7. **Resilience patterns**: circuit breaker, retry with backoff, bulkhead — and the cascading-failure scenario they prevent.
 8. **Observability basics**: what a metric is for, and why percentiles matter more than averages (section 9).

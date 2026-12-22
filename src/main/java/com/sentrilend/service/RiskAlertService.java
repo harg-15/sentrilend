@@ -2,10 +2,13 @@ package com.sentrilend.service;
 
 import com.sentrilend.dto.response.RiskAlertResponse;
 import com.sentrilend.entity.RiskAlert;
+import com.sentrilend.entity.User;
 import com.sentrilend.enums.AlertStatus;
+import com.sentrilend.enums.Role;
 import com.sentrilend.exception.ResourceNotFoundException;
 import com.sentrilend.repository.RiskAlertRepository;
 import lombok.RequiredArgsConstructor;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -43,9 +46,14 @@ public class RiskAlertService {
     }
 
     @Transactional
-    public RiskAlertResponse updateAlertStatus(Long alertId, AlertStatus status, String notes) {
+    public RiskAlertResponse updateAlertStatus(Long alertId, AlertStatus status, String notes, User currentUser) {
         RiskAlert alert = riskAlertRepository.findById(alertId)
                 .orElseThrow(() -> new ResourceNotFoundException("Alert not found: " + alertId));
+        // Loan officers may only change alerts assigned to them.
+        if (currentUser.getRole() == Role.LOAN_OFFICER && (alert.getAssignedOfficer() == null
+                || !alert.getAssignedOfficer().getId().equals(currentUser.getId()))) {
+            throw new AccessDeniedException("Alert belongs to another officer");
+        }
         alert.setStatus(status);
         if (notes != null && !notes.isBlank()) {
             alert.setNotes(notes);

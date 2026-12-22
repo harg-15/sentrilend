@@ -55,15 +55,15 @@ class RepaymentIdempotencyRaceTest {
     private RepaymentRepository repaymentRepository;
 
     @Test
-    void recordRepayment_withoutIdempotencyKey_isVulnerableToDuplicateProcessingUnderConcurrency() throws InterruptedException {
+    void samePaymentSubmittedTwiceAtOnce_isRecordedOnce() throws InterruptedException {
         LoanInstallment installment = seedPendingInstallment("race-manual");
 
         RepaymentRequest request = new RepaymentRequest();
         request.setInstallmentId(installment.getId());
         request.setAmountPaid(BigDecimal.valueOf(10000));
         request.setPaymentDate(LocalDate.now());
-        // No externalReferenceId — this exercises the manual-entry path,
-        // which has no idempotency guarantee by design.
+        // No externalReferenceId: this is the manual-entry path, protected by
+        // the installment lock instead of an idempotency key.
 
         runConcurrently(
                 () -> repaymentService.recordRepayment(request),
@@ -71,10 +71,8 @@ class RepaymentIdempotencyRaceTest {
         );
 
         List<Repayment> repayments = repaymentRepository.findByInstallmentId(installment.getId());
-        // This is the bug, reproduced on demand: both threads read
-        // "nothing paid yet" before either commits, so both insert. Without
-        // an idempotency key, nothing prevents this on this code path.
-        assertThat(repayments).hasSize(2);
+        // The second call waits for the installment lock, then finds it paid.
+        assertThat(repayments).hasSize(1);
 
         cleanUp(installment);
     }

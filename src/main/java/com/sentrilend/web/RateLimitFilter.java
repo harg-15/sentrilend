@@ -28,6 +28,7 @@ import java.util.Map;
 public class RateLimitFilter extends OncePerRequestFilter {
 
     private static final Map<String, Long> LIMITED_ROUTES = Map.of(
+            "/api/auth/login", 10L,
             "/api/repayments", 50L,
             "/api/settlements/batch", 5L
     );

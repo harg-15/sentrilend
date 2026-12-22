@@ -38,10 +38,11 @@ public class AuthService {
                 .build();
 
         userRepository.save(user);
-        String token = jwtService.generateToken(user);
 
+        // No token: the caller is the admin creating the account, and
+        // shouldn't receive a login for somebody else.
         return AuthResponse.builder()
-                .token(token)
+                .userId(user.getId())
                 .username(user.getUsername())
                 .email(user.getEmail())
                 .role(user.getRole())
@@ -59,6 +60,7 @@ public class AuthService {
         String token = jwtService.generateToken(user);
 
         return AuthResponse.builder()
+                .userId(user.getId())
                 .token(token)
                 .username(user.getUsername())
                 .email(user.getEmail())
