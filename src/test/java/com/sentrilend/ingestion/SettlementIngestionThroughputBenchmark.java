@@ -32,10 +32,9 @@ import java.util.concurrent.TimeUnit;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Compares sequential, fixed-platform-thread-pool, and virtual-thread
- * throughput for settlement ingestion against real Postgres — deliberately
- * not H2, since near-zero in-memory I/O latency would understate the
- * advantage virtual threads have on real blocking I/O.
+ * Compares recording payments one at a time, with a fixed thread pool (what
+ * production uses) and with virtual threads, against a real Postgres. An
+ * in-memory database has almost no waiting, which is the thing being measured.
  * <p>
  * Not named {@code *Test}, so Maven Surefire's default include pattern
  * skips it — it seeds thousands of rows against a real database and takes

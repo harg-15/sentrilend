@@ -20,13 +20,13 @@ public class OutstandingPrincipalStrategy implements ScoringStrategy {
 
         // Expected principal collected by now
         BigDecimal expectedPrincipal = installments.stream()
-                .filter(i -> !i.getDueDate().isAfter(today))
+                .filter(i -> i.getDueDate().isBefore(today))
                 .map(LoanInstallment::getPrincipalComponent)
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
 
         // Actual principal collected (paid installments)
         BigDecimal actualPrincipal = installments.stream()
-                .filter(i -> !i.getDueDate().isAfter(today) && i.getStatus() == InstallmentStatus.PAID)
+                .filter(i -> i.getDueDate().isBefore(today) && i.getStatus() == InstallmentStatus.PAID)
                 .map(LoanInstallment::getPrincipalComponent)
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
 

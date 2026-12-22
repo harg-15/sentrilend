@@ -113,12 +113,8 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(Exception.class)
     public ResponseEntity<ErrorResponse> handleGeneral(Exception ex) {
-        // Previously discarded ex entirely — every unanticipated exception
-        // returned an identical generic 500 with zero trace of what
-        // actually happened, anywhere. Found while diagnosing a real Phase
-        // 5 bug: this handler was hiding the actual exception. A caught-all
-        // handler that doesn't log is worse than not having one, in a
-        // system whose whole premise is being observable enough to debug.
+        // The caller gets a generic message, so the log is the only place
+        // that says what actually went wrong.
         log.error("Unhandled exception", ex);
         return buildError(HttpStatus.INTERNAL_SERVER_ERROR, "An unexpected error occurred");
     }

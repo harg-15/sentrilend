@@ -26,12 +26,8 @@
             <artifactId>spring-boot-starter-web</artifactId>
         </dependency>
         <!--
-            Boot 4 split RestClientAutoConfiguration (the RestClient.Builder
-            bean resilience/PaymentGatewayClientImpl needs) out of the main
-            autoconfigure jar into its own module — the same pattern already
-            hit with Flyway (spring-boot-starter-flyway) and Cache
-            (spring-boot-starter-cache). Without this, "No qualifying bean
-            of type RestClient$Builder available" at context startup.
+            Provides RestClient.Builder for PaymentGatewayClientImpl. In Boot 4
+            it is a separate module.
         -->
         <dependency>
             <groupId>org.springframework.boot</groupId>
@@ -67,26 +63,15 @@
             <version>4.7.0</version>
         </dependency>
         <!--
-            Standard Spring Data Redis, alongside Redisson above: Redisson
-            provides RRateLimiter (ratelimit/), which has no
-            equivalent in Spring Data Redis; this starter provides the
-            RedisCacheManager that backs @Cacheable (service/PortfolioService)
-            via Spring's own cache abstraction — the standard, documented
-            path for that, not Redisson's own (much less common) cache
-            integration. Both talk to the same Redis instance independently.
+            Provides the RedisCacheManager behind @Cacheable. Redisson, above,
+            is used for rate limiting.
         -->
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-data-redis</artifactId>
         </dependency>
         <!--
-            Boot 4 moved CacheAutoConfiguration (RedisCacheConfiguration,
-            SimpleCacheConfiguration, etc.) out of spring-boot-autoconfigure
-            into its own module too — same pattern already hit with Flyway
-            (spring-boot-starter-flyway) this project. Without this,
-            @EnableCaching finds no CacheManager at all and every context
-            fails to start — confirmed by a real context-load failure, not
-            found by inspection.
+            Auto-configures @EnableCaching. In Boot 4 it is a separate module.
         -->
         <dependency>
             <groupId>org.springframework.boot</groupId>
@@ -112,13 +97,8 @@
             <version>${shedlock.version}</version>
         </dependency>
         <!--
-            Core resilience4j modules only — deliberately not
-            resilience4j-spring-boot3, which pulls in transitive
-            dependencies not independently verified against this Spring
-            Boot version. Circuit breaker/retry/bulkhead are wired
-            programmatically in config/Resilience4jConfig and applied via
-            the documented decorateSupplier composition instead of
-            annotations.
+            Core modules only, not the Spring Boot starter: the pieces are put
+            together in config/Resilience4jConfig.
         -->
         <dependency>
             <groupId>io.github.resilience4j</groupId>
@@ -199,22 +179,12 @@
             <scope>test</scope>
         </dependency>
         <!--
-            Fault-injection testing for PaymentGatewayClientImpl: stubs the
-            simulated gateway's 5xx/timeout responses so the circuit
-            breaker/retry/bulkhead behavior can be proven deterministically,
-            the same way Testcontainers proves the idempotency/locking
-            behavior against real infrastructure rather than mocks.
+            A fake gateway that fails on demand, for testing the circuit
+            breaker and retries.
         -->
         <!--
-            wiremock-standalone (shaded über-jar), not the split "wiremock"
-            + "wiremock-jetty12" artifacts: the split form failed at
-            runtime with NoClassDefFoundError on Jetty's own internals
-            (org.eclipse.jetty.io.WriteFlusher$Listener) — wiremock-jetty12
-            doesn't declare that transitive dependency explicitly and it
-            wasn't otherwise on the classpath. Confirmed by actually
-            running the test, not by inspection; the standalone jar avoids
-            the whole transitive-resolution problem by bundling and
-            relocating everything it needs.
+            The standalone jar bundles its own Jetty; the split artifacts leave
+            out a class it needs.
         -->
         <dependency>
             <groupId>org.wiremock</groupId>
@@ -242,11 +212,8 @@
                 <artifactId>maven-compiler-plugin</artifactId>
                 <configuration>
                     <!--
-                        On this JDK 25 toolchain, javac's implicit classpath-based
-                        ServiceLoader discovery of annotation processors does not pick
-                        up Lombok (confirmed by direct javac reproduction outside
-                        Maven); an explicit annotationProcessorPaths entry is required
-                        for Lombok's getters/builders/etc. to actually be generated.
+                        Recent JDKs no longer find Lombok on the classpath by themselves,
+                        so it has to be named here.
                     -->
                     <annotationProcessorPaths>
                         <path>

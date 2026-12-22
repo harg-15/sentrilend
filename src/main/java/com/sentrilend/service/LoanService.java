@@ -7,7 +7,6 @@ import com.sentrilend.entity.*;
 import com.sentrilend.enums.LoanStatus;
 import com.sentrilend.enums.LoanType;
 import com.sentrilend.enums.RiskTier;
-import com.sentrilend.exception.BadRequestException;
 import com.sentrilend.exception.ResourceNotFoundException;
 import com.sentrilend.repository.*;
 import jakarta.persistence.criteria.Predicate;

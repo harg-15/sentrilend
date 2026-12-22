@@ -46,6 +46,18 @@ class OverdueStreakStrategyTest {
     }
 
     @Test
+    void installmentDueToday_doesNotResetTheStreak() {
+        LoanInstallment dueToday = installment(4, InstallmentStatus.PENDING);
+        dueToday.setDueDate(LocalDate.now());
+        List<LoanInstallment> installments = List.of(
+                installment(1, InstallmentStatus.OVERDUE),
+                installment(2, InstallmentStatus.OVERDUE),
+                installment(3, InstallmentStatus.OVERDUE),
+                dueToday);
+        assertThat(strategy.computeScore(null, installments, List.of())).isEqualTo(15.0);
+    }
+
+    @Test
     void twoConsecutiveOverdue_scores40() {
         List<LoanInstallment> installments = List.of(
                 installment(1, InstallmentStatus.PAID),

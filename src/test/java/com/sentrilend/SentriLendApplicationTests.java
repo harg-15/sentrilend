@@ -3,7 +3,6 @@ package com.sentrilend;
 import com.sentrilend.scoring.ScoringEngine;
 import com.sentrilend.entity.Loan;
 import com.sentrilend.entity.LoanInstallment;
-import com.sentrilend.entity.Repayment;
 import com.sentrilend.enums.*;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;

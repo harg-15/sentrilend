@@ -5,7 +5,6 @@ import com.sentrilend.entity.Repayment;
 import com.sentrilend.enums.InstallmentStatus;
 import org.junit.jupiter.api.Test;
 
-import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
 
@@ -77,5 +76,13 @@ class PaymentTimelinessStrategyTest {
     @Test
     void weight_is35_theHighestOfAllStrategies() {
         assertThat(strategy.getWeight()).isEqualTo(35.0);
+    }
+
+    @Test
+    void installmentDueToday_isNotLateYet() {
+        LoanInstallment dueToday = LoanInstallment.builder()
+                .installmentNumber(1).dueDate(LocalDate.now())
+                .status(com.sentrilend.enums.InstallmentStatus.PENDING).build();
+        assertThat(strategy.computeScore(null, List.of(dueToday), List.of())).isEqualTo(100.0);
     }
 }

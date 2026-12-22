@@ -8,17 +8,19 @@ SentriLend helps a lender see which loans are going bad. It scores every loan fr
 
 ## What it does
 
-- **Scores loans every night.** Four rules (paying on time, missed instalments in a row, part-payments, principal repaid) combine into a health score from 0 to 100 and a risk level.
+- **Scores loans every night.** Four rules (paying on time, missed installments in a row, part-payments, principal repaid) combine into a health score from 0 to 100 and a risk level.
 - **Raises alerts** when a loan drops to a worse level. Officers see and handle their own.
 - **Processes payment files** of up to 10,000 rows in the background, with live progress. Bad rows are listed with the reason and the rest go through.
-- **Survives crashes.** If the server dies halfway through a file, it continues from the same row after a restart.
+- **Survives crashes.** If the server dies halfway through a file, it finishes the remaining rows after a restart.
 - **Has three roles:** loan officer, risk analyst and admin.
 
 | Processing a payment file | One loan's payments |
 |---|---|
-| ![A finished payment file with two failed rows explained](docs/screenshots/payments.png) | ![A loan with missed instalments shown in red](docs/screenshots/loan.png) |
+| ![A finished payment file with two failed rows explained](docs/screenshots/payments.png) | ![A loan with missed installments shown in red](docs/screenshots/loan.png) |
 
-<p align="center"><img src="docs/screenshots/phone.png" width="260" alt="The portfolio page on a phone"></p>
+| Sign in | On a phone |
+|---|---|
+| ![The sign-in page with two demo logins](docs/screenshots/sign-in.png) | <img src="docs/screenshots/phone.png" width="260" alt="The portfolio page on a phone"> |
 
 ## How it works
 
@@ -33,7 +35,7 @@ flowchart LR
     N[Nightly jobs] -->|scores, alerts, snapshot| P
 ```
 
-**No payment is counted twice.** Each payment carries the bank's reference. The code locks the instalment, checks whether that reference is already recorded, and a unique constraint in Postgres backs it up.
+**No payment is counted twice.** Each payment carries the bank's reference. The code locks the installment, checks whether that reference is already recorded, and a unique constraint in Postgres backs it up.
 
 **No payment is lost in a crash.** Every row is saved before processing starts. A payment and its row's "done" mark are saved in the same transaction, so after a crash the unfinished rows are exactly the ones left to do.
 
@@ -49,16 +51,16 @@ flowchart LR
 | Stop Redis during an upload? | The upload finished and logins kept working |
 | Upload the same file twice? | Every payment recognised, none recorded again |
 | Same payment sent twice at the same moment? | Recorded once |
-| Ten part-payments for one instalment at once? | They add up, and it is marked paid |
+| Ten part-payments for one installment at once? | They add up, and it is marked paid |
 | How much faster is processing rows in parallel? | About 7 times: 753 to 5,403 records per second (5,000 rows, 15 threads, local PostgreSQL) |
 
 The benchmark is `SettlementIngestionThroughputBenchmark`. Numbers depend on the machine and database, so compare the ratio, not the raw speed.
 
-92 automated tests run on every push. The ones about locking, crashes and permissions use a real PostgreSQL through Testcontainers, not an in-memory database.
+94 automated tests run on every push. The ones about locking, crashes and permissions use a real PostgreSQL through Testcontainers, not an in-memory database.
 
 ## Tech
 
-Java 21, Spring Boot 4, Spring Security (JWT), Spring Data JPA, PostgreSQL, Flyway, Redis, Resilience4j, JUnit 5, Mockito, Testcontainers, Docker, GitHub Actions. The web page is plain HTML, CSS and JavaScript served by the app, with no build step.
+Java 21, Spring Boot 4, Spring Security (JWT), Spring Data JPA, PostgreSQL, Flyway, Redis, ShedLock, Resilience4j, JUnit 5, Mockito, Testcontainers, Docker, GitHub Actions. The web page is plain HTML, CSS and JavaScript served by the app, with no build step.
 
 The payment gateway is simulated: there is no real one behind it. It exists to show a circuit breaker and retries around an outside service.
 
@@ -92,6 +94,8 @@ set -a && source .env && set +a && mvn spring-boot:run
 | `DEMO_ENABLED` | `true` fills an empty database with made-up loans and demo logins. Never use it with real data |
 
 ### Tests
+
+Docker must be running: some tests start their own PostgreSQL.
 
 ```bash
 docker compose up -d redis
