@@ -12,7 +12,7 @@ public class LoanRequest {
     private Long borrowerId;
     @NotNull
     private LoanType loanType;
-    @NotNull @DecimalMin("1000.0")
+    @NotNull @DecimalMin("1000.0") @Digits(integer = 13, fraction = 2)
     private BigDecimal principal;
     @NotNull @DecimalMin("0.01") @DecimalMax("50.0")
     private Double interestRate;

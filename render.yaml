@@ -1,0 +1,36 @@
+# Render Blueprint: New > Blueprint > pick this repo.
+# Postgres is on Neon (free and doesn't expire), so Render asks for DB_*.
+services:
+  - type: keyvalue
+    name: sentrilend-redis
+    plan: free
+    region: singapore
+    ipAllowList: []
+
+  - type: web
+    name: sentrilend
+    runtime: docker
+    plan: free
+    region: singapore
+    healthCheckPath: /actuator/health
+    autoDeployTrigger: checksPass
+    envVars:
+      - key: SPRING_DATA_REDIS_URL
+        fromService:
+          type: keyvalue
+          name: sentrilend-redis
+          property: connectionString
+      - key: DB_URL # jdbc:postgresql://HOST/DBNAME?sslmode=require
+        sync: false
+      - key: DB_USERNAME
+        sync: false
+      - key: DB_PASSWORD
+        sync: false
+      - key: JWT_SECRET
+        generateValue: true
+      - key: DB_POOL_SIZE
+        value: "10"
+      - key: INGESTION_DB_CALLS
+        value: "6"
+      - key: DEMO_ENABLED
+        value: "true"

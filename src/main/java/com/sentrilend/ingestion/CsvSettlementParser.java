@@ -5,6 +5,7 @@ import org.springframework.stereotype.Component;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.format.DateTimeParseException;
+import java.util.regex.Pattern;
 
 /**
  * Deliberately minimal, dependency-free CSV parsing (no OpenCSV/Commons
@@ -21,6 +22,8 @@ public class CsvSettlementParser {
 
     private static final String EXPECTED_HEADER = "externaltransactionid,installmentid,amountpaid,paymentdate";
 
+    private static final Pattern AMOUNT = Pattern.compile("\\d{1,13}(\\.\\d{1,2})?");
+
     public boolean isHeaderLine(String line) {
         return line != null && line.trim().toLowerCase().replace(" ", "").equals(EXPECTED_HEADER);
     }
@@ -28,7 +31,7 @@ public class CsvSettlementParser {
     /**
      * @throws IllegalArgumentException with a human-readable reason on any
      * malformed row — caught per-row by SettlementIngestionService, which
-     * records it as a SettlementRecordFailure and continues the batch,
+     * marks the row FAILED and continues the batch,
      * rather than failing the whole upload over one bad line.
      */
     public SettlementRow parseLine(String line) {
@@ -43,6 +46,10 @@ public class CsvSettlementParser {
             throw new IllegalArgumentException("externalTransactionId is required");
         }
 
+        if (externalTransactionId.length() > 255) {
+            throw new IllegalArgumentException("externalTransactionId is longer than 255 characters");
+        }
+
         Long installmentId;
         try {
             installmentId = Long.parseLong(fields[1].trim());
@@ -50,12 +57,12 @@ public class CsvSettlementParser {
             throw new IllegalArgumentException("installmentId must be a whole number, got: '" + fields[1] + "'");
         }
 
-        BigDecimal amountPaid;
-        try {
-            amountPaid = new BigDecimal(fields[2].trim());
-        } catch (NumberFormatException e) {
-            throw new IllegalArgumentException("amountPaid must be a decimal number, got: '" + fields[2] + "'");
+        // Checked as text first: BigDecimal also accepts "1e999999999", and
+        // arithmetic on a number that size would tie up the server.
+        if (!AMOUNT.matcher(fields[2].trim()).matches()) {
+            throw new IllegalArgumentException("amountPaid must be a decimal number like 1500.00, got: '" + fields[2] + "'");
         }
+        BigDecimal amountPaid = new BigDecimal(fields[2].trim());
 
         LocalDate paymentDate;
         try {

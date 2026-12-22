@@ -7,7 +7,6 @@ import com.sentrilend.entity.Repayment;
 import com.sentrilend.enums.InstallmentStatus;
 import com.sentrilend.exception.BadRequestException;
 import com.sentrilend.exception.ResourceNotFoundException;
-import com.sentrilend.lock.DistributedLockService;
 import com.sentrilend.repository.LoanInstallmentRepository;
 import com.sentrilend.repository.RepaymentRepository;
 import org.junit.jupiter.api.BeforeEach;
@@ -42,8 +41,6 @@ class RepaymentServiceTest {
     @Mock
     private PlatformTransactionManager transactionManager;
 
-    @Mock
-    private DistributedLockService distributedLockService;
 
     @InjectMocks
     private RepaymentService repaymentService;
@@ -65,9 +62,9 @@ class RepaymentServiceTest {
 
     @Test
     void fullOnTimePayment_marksInstallmentPaidWithZeroDaysLate() {
-        when(installmentRepository.findById(1L)).thenReturn(Optional.of(installment));
+        when(installmentRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(installment));
         when(repaymentRepository.sumAmountPaidByInstallment(1L)).thenReturn(BigDecimal.ZERO);
-        when(repaymentRepository.save(any(Repayment.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(repaymentRepository.saveAndFlush(any(Repayment.class))).thenAnswer(inv -> inv.getArgument(0));
 
         RepaymentRequest request = new RepaymentRequest();
         request.setInstallmentId(1L);
@@ -84,9 +81,9 @@ class RepaymentServiceTest {
 
     @Test
     void latePayment_computesDaysLateFromDueDate() {
-        when(installmentRepository.findById(1L)).thenReturn(Optional.of(installment));
+        when(installmentRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(installment));
         when(repaymentRepository.sumAmountPaidByInstallment(1L)).thenReturn(BigDecimal.ZERO);
-        when(repaymentRepository.save(any(Repayment.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(repaymentRepository.saveAndFlush(any(Repayment.class))).thenAnswer(inv -> inv.getArgument(0));
 
         RepaymentRequest request = new RepaymentRequest();
         request.setInstallmentId(1L);
@@ -100,9 +97,9 @@ class RepaymentServiceTest {
 
     @Test
     void partialPayment_marksInstallmentPartiallyPaid() {
-        when(installmentRepository.findById(1L)).thenReturn(Optional.of(installment));
+        when(installmentRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(installment));
         when(repaymentRepository.sumAmountPaidByInstallment(1L)).thenReturn(BigDecimal.ZERO);
-        when(repaymentRepository.save(any(Repayment.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(repaymentRepository.saveAndFlush(any(Repayment.class))).thenAnswer(inv -> inv.getArgument(0));
 
         RepaymentRequest request = new RepaymentRequest();
         request.setInstallmentId(1L);
@@ -118,9 +115,9 @@ class RepaymentServiceTest {
     @Test
     void secondPartialPaymentCompletingTheBalance_marksInstallmentPaid() {
         installment.setStatus(InstallmentStatus.PARTIALLY_PAID);
-        when(installmentRepository.findById(1L)).thenReturn(Optional.of(installment));
+        when(installmentRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(installment));
         when(repaymentRepository.sumAmountPaidByInstallment(1L)).thenReturn(BigDecimal.valueOf(4000));
-        when(repaymentRepository.save(any(Repayment.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(repaymentRepository.saveAndFlush(any(Repayment.class))).thenAnswer(inv -> inv.getArgument(0));
 
         RepaymentRequest request = new RepaymentRequest();
         request.setInstallmentId(1L);
@@ -135,7 +132,7 @@ class RepaymentServiceTest {
     @Test
     void alreadyPaidInstallment_rejectsFurtherPayment() {
         installment.setStatus(InstallmentStatus.PAID);
-        when(installmentRepository.findById(1L)).thenReturn(Optional.of(installment));
+        when(installmentRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(installment));
 
         RepaymentRequest request = new RepaymentRequest();
         request.setInstallmentId(1L);
@@ -146,13 +143,12 @@ class RepaymentServiceTest {
                 .isInstanceOf(BadRequestException.class)
                 .hasMessageContaining("already fully paid");
 
-        verify(repaymentRepository, never()).save(any());
+        verify(repaymentRepository, never()).saveAndFlush(any());
     }
 
     @Test
     void nonPositiveAmount_isRejected() {
-        when(installmentRepository.findById(1L)).thenReturn(Optional.of(installment));
-        when(repaymentRepository.sumAmountPaidByInstallment(1L)).thenReturn(BigDecimal.ZERO);
+        when(installmentRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(installment));
 
         RepaymentRequest request = new RepaymentRequest();
         request.setInstallmentId(1L);
@@ -166,7 +162,7 @@ class RepaymentServiceTest {
 
     @Test
     void unknownInstallment_throwsNotFound() {
-        when(installmentRepository.findById(99L)).thenReturn(Optional.empty());
+        when(installmentRepository.findByIdForUpdate(99L)).thenReturn(Optional.empty());
 
         RepaymentRequest request = new RepaymentRequest();
         request.setInstallmentId(99L);
@@ -216,10 +212,9 @@ class RepaymentServiceTest {
     @Test
     void recordRepaymentIdempotent_newEvent_insertsAndMarksInstallmentPaid() {
         when(transactionManager.getTransaction(any())).thenReturn(mock(TransactionStatus.class));
-        when(distributedLockService.tryLock(anyString(), anyLong(), anyLong())).thenReturn(true);
         when(repaymentRepository.findByInstallmentIdAndExternalReferenceId(1L, "gw-txn-new"))
                 .thenReturn(Optional.empty());
-        when(installmentRepository.findById(1L)).thenReturn(Optional.of(installment));
+        when(installmentRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(installment));
         when(repaymentRepository.sumAmountPaidByInstallment(1L)).thenReturn(BigDecimal.ZERO);
         when(repaymentRepository.saveAndFlush(any(Repayment.class))).thenAnswer(inv -> inv.getArgument(0));
 
@@ -237,14 +232,14 @@ class RepaymentServiceTest {
     @Test
     void recordRepaymentIdempotent_losesRaceAtFlush_returnsWinnersRecordInsteadOfErroring() {
         when(transactionManager.getTransaction(any())).thenReturn(mock(TransactionStatus.class));
-        when(distributedLockService.tryLock(anyString(), anyLong(), anyLong())).thenReturn(true);
         when(repaymentRepository.findByInstallmentIdAndExternalReferenceId(1L, "gw-txn-race"))
                 .thenReturn(Optional.empty()) // pre-check: not seen yet
+                .thenReturn(Optional.empty()) // re-check while holding the installment lock
                 .thenReturn(Optional.of(       // post-conflict lookup: winner's row
                         Repayment.builder().id(42L).installment(installment)
                                 .amountPaid(BigDecimal.valueOf(10000)).paymentDate(LocalDate.now())
                                 .daysLate(0).isPartial(false).externalReferenceId("gw-txn-race").build()));
-        when(installmentRepository.findById(1L)).thenReturn(Optional.of(installment));
+        when(installmentRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(installment));
         when(repaymentRepository.sumAmountPaidByInstallment(1L)).thenReturn(BigDecimal.ZERO);
         when(repaymentRepository.saveAndFlush(any(Repayment.class)))
                 .thenThrow(new DataIntegrityViolationException("duplicate key: uq_repayment_installment_external_ref"));
@@ -264,31 +259,28 @@ class RepaymentServiceTest {
     }
 
     @Test
-    void recordRepaymentIdempotent_lockContention_returnsHoldersRowWithoutTouchingPostgres() {
-        // Another instance is already processing this exact fingerprint:
-        // our own pre-check (1st call) sees nothing yet, tryLock fails
-        // because they hold it, and by the time we re-check (2nd call)
-        // their row is visible.
-        when(distributedLockService.tryLock(anyString(), anyLong(), anyLong())).thenReturn(false);
-        when(repaymentRepository.findByInstallmentIdAndExternalReferenceId(1L, "gw-txn-contended"))
+    void recordRepaymentIdempotent_committedWhileWaitingForInstallmentLock_isADuplicate() {
+        when(transactionManager.getTransaction(any())).thenReturn(mock(TransactionStatus.class));
+        installment.setStatus(InstallmentStatus.PAID); // the other copy paid it in full
+        when(repaymentRepository.findByInstallmentIdAndExternalReferenceId(1L, "gw-txn-wait"))
                 .thenReturn(Optional.empty())
-                .thenReturn(Optional.of(Repayment.builder().id(77L).installment(installment)
+                .thenReturn(Optional.of(Repayment.builder().id(5L).installment(installment)
                         .amountPaid(BigDecimal.valueOf(10000)).paymentDate(LocalDate.now())
-                        .daysLate(0).isPartial(false).externalReferenceId("gw-txn-contended").build()));
+                        .daysLate(0).isPartial(false).externalReferenceId("gw-txn-wait").build()));
+        when(installmentRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(installment));
 
         RepaymentRequest request = new RepaymentRequest();
         request.setInstallmentId(1L);
         request.setAmountPaid(BigDecimal.valueOf(10000));
         request.setPaymentDate(LocalDate.now());
-        request.setExternalReferenceId("gw-txn-contended");
+        request.setExternalReferenceId("gw-txn-wait");
+        Runnable onNewPayment = mock(Runnable.class);
 
-        RepaymentResponse response = repaymentService.recordRepaymentIdempotent(request);
+        var result = repaymentService.recordRepaymentIdempotent(request, onNewPayment);
 
-        assertThat(response.getId()).isEqualTo(77L);
-        // Never attempted an insert, never touched the transaction manager —
-        // this is the fast path the lock exists for.
-        verifyNoInteractions(transactionManager);
-        verify(distributedLockService, never()).unlock(anyString());
+        assertThat(result.duplicate()).isTrue();
+        verifyNoInteractions(onNewPayment);
+        verify(repaymentRepository, never()).saveAndFlush(any());
     }
 
     @Test

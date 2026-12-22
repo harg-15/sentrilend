@@ -25,6 +25,9 @@ import static org.mockito.Mockito.*;
 @ExtendWith(MockitoExtension.class)
 class RiskAlertServiceTest {
 
+    private static final com.sentrilend.entity.User ADMIN =
+            com.sentrilend.entity.User.builder().id(1L).role(com.sentrilend.enums.Role.ADMIN).build();
+
     @Mock
     private RiskAlertRepository riskAlertRepository;
 
@@ -71,7 +74,7 @@ class RiskAlertServiceTest {
     void updateAlertStatus_unknownAlert_throwsNotFound() {
         when(riskAlertRepository.findById(999L)).thenReturn(Optional.empty());
 
-        assertThatThrownBy(() -> riskAlertService.updateAlertStatus(999L, AlertStatus.RESOLVED, "done"))
+        assertThatThrownBy(() -> riskAlertService.updateAlertStatus(999L, AlertStatus.RESOLVED, "done", ADMIN))
                 .isInstanceOf(ResourceNotFoundException.class);
     }
 
@@ -81,7 +84,7 @@ class RiskAlertServiceTest {
         when(riskAlertRepository.findById(100L)).thenReturn(Optional.of(existing));
         when(riskAlertRepository.save(existing)).thenReturn(existing);
 
-        RiskAlertResponse response = riskAlertService.updateAlertStatus(100L, AlertStatus.ACKNOWLEDGED, "reviewing");
+        RiskAlertResponse response = riskAlertService.updateAlertStatus(100L, AlertStatus.ACKNOWLEDGED, "reviewing", ADMIN);
 
         assertThat(response.getStatus()).isEqualTo(AlertStatus.ACKNOWLEDGED);
         assertThat(response.getNotes()).isEqualTo("reviewing");
@@ -94,7 +97,7 @@ class RiskAlertServiceTest {
         when(riskAlertRepository.findById(100L)).thenReturn(Optional.of(existing));
         when(riskAlertRepository.save(existing)).thenReturn(existing);
 
-        RiskAlertResponse response = riskAlertService.updateAlertStatus(100L, AlertStatus.RESOLVED, "  ");
+        RiskAlertResponse response = riskAlertService.updateAlertStatus(100L, AlertStatus.RESOLVED, "  ", ADMIN);
 
         assertThat(response.getNotes()).isEqualTo("original note");
     }

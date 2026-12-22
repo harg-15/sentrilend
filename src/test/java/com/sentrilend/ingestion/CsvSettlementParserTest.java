@@ -70,4 +70,10 @@ class CsvSettlementParserTest {
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("paymentDate");
     }
+
+    @Test
+    void hugeExponentAmount_isRejectedBeforeAnyArithmetic() {
+        assertThatThrownBy(() -> parser.parseLine("gw-1,1,1e999999999,2026-01-10"))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("amountPaid");
+    }
 }

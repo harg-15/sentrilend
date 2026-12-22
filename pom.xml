@@ -68,7 +68,7 @@
         </dependency>
         <!--
             Standard Spring Data Redis, alongside Redisson above: Redisson
-            provides RLock/RRateLimiter (lock/, ratelimit/), which have no
+            provides RRateLimiter (ratelimit/), which has no
             equivalent in Spring Data Redis; this starter provides the
             RedisCacheManager that backs @Cacheable (service/PortfolioService)
             via Spring's own cache abstraction — the standard, documented

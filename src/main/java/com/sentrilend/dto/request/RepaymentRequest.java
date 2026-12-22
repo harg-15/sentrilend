@@ -9,7 +9,7 @@ import java.time.LocalDate;
 public class RepaymentRequest {
     @NotNull
     private Long installmentId;
-    @NotNull @DecimalMin("1.0")
+    @NotNull @DecimalMin("1.0") @Digits(integer = 13, fraction = 2)
     private BigDecimal amountPaid;
     @NotNull
     private LocalDate paymentDate;
@@ -18,5 +18,6 @@ public class RepaymentRequest {
     // real-world event (payment gateway webhook retries, settlement file
     // re-uploads) so recordRepaymentIdempotent can detect and safely ignore
     // duplicates. Left null for manual entry via POST /api/repayments.
+    @Size(max = 255)
     private String externalReferenceId;
 }
