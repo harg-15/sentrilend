@@ -4,6 +4,8 @@
 
 SentriLend helps a lender see which loans are going bad. It scores every loan from how it is being repaid, alerts the loan officer when one slips, and processes bulk payment files without losing a payment or counting one twice.
 
+**Live demo: [sentrilend.onrender.com](https://sentrilend.onrender.com)**. Choose a demo login; no sign-up needed. It runs on free hosting that sleeps when idle, so the first visit can take about a minute.
+
 ![The portfolio page: every loan as a tile sized by amount and coloured by risk](docs/screenshots/portfolio.png)
 
 ## What it does
