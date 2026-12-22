@@ -41,13 +41,13 @@ SentriLend does both jobs: a **risk scoring engine** for job 1, and a **settleme
 
 Here is what goes wrong if you build this system the naive way — as a simple REST API where each repayment is POSTed one at a time and nothing else changes.
 
-**Problem A — it's too slow for the real workload.** If a settlement file has 50,000 rows and your API can only accept one repayment per HTTP request, ingesting one day's settlements means 50,000 sequential HTTP round trips. At even 20ms per request, that's over 16 minutes — for one day's batch, on one lender. This is why the ingestion pipeline needs to accept a whole file and process its rows **concurrently**, not one at a time.
+**Problem A — it's too slow for the real workload.** If a settlement file has 10,000 rows and your API can only accept one repayment per HTTP request, ingesting it means 10,000 HTTP round trips, one after another. At 20ms each, that's over 3 minutes for one file. This is why the ingestion pipeline needs to accept a whole file and process its rows **concurrently**, not one at a time.
 
 **Problem B — duplicate events cause silent financial errors.** Say a borrower's ₹20,000 EMI payment clears. The gateway sends a webhook to SentriLend. SentriLend is slow to respond (maybe under load), so the gateway's retry logic — which exists specifically because networks are unreliable — sends the *same* webhook again three seconds later. If your repayment-recording code does not recognize "I have already processed this exact payment," it will record ₹20,000 twice, mark the installment as overpaid, and the borrower's account is now wrong. Nobody wrote a bug on purpose; the bug is the *absence* of a specific design choice: **idempotency**, meaning "processing the same event twice has the same effect as processing it once."
 
-**Problem C — concurrent processing needs its own duplicate protection.** Even if you fix Problem B for two *sequential* retries, what about two *concurrent* ones — two threads (or two different app instances behind a load balancer) processing the same event at the exact same moment? Both threads can read "this payment doesn't exist yet" before either one has written it, and both proceed to insert it. This is a **race condition**, and it needs a different fix than problem B's fix (a database constraint alone isn't enough if you want to fail fast instead of relying on a caught exception under high contention — this is exactly why the design uses *two* layers: a fast distributed lock, and a database uniqueness constraint as the final guarantee).
+**Problem C — concurrent processing needs its own duplicate protection.** Even if you fix Problem B for two *sequential* retries, what about two *concurrent* ones — two threads (or two different app instances behind a load balancer) processing the same event at the exact same moment? Both threads can read "this payment doesn't exist yet" before either one has written it, and both proceed to insert it. This is a **race condition**, and checking first can't fix it. The two have to be made to take turns, by locking the installment row, with a database uniqueness constraint as the final guarantee.
 
-**Problem D — scheduled jobs break silently under horizontal scaling.** SentriLend has two nightly jobs: one recomputes every loan's risk score, one takes a daily portfolio snapshot. In the original codebase, these are `@Scheduled` cron methods with no coordination between instances. Run one instance of the app, and it works fine. Run two instances (which you would do in production, for availability) and now *both* instances run the job at 1 AM, and you get duplicate risk alerts and possibly conflicting snapshot writes. This bug is real, latent, and undetectable in local development — it only shows up in production with more than one instance, which is exactly the kind of bug that is expensive to discover late and cheap to prevent early.
+**Problem D — scheduled jobs break silently under horizontal scaling.** SentriLend has two nightly jobs: one recomputes every loan's risk score, one takes a daily portfolio snapshot. As plain `@Scheduled` methods they have no coordination between instances. Run one instance of the app, and it works fine. Run two instances (which you would do in production, for availability) and now *both* instances run the job at 1 AM, and you get duplicate risk alerts and possibly conflicting snapshot writes. This bug is real, latent, and undetectable in local development — it only shows up in production with more than one instance, which is exactly the kind of bug that is expensive to discover late and cheap to prevent early.
 
 **Problem E — external dependencies fail, and your system needs to survive that.** A realistic settlement pipeline needs to verify transactions against a payment gateway API — an external call over an unreliable network. If a gateway call hangs and there's no timeout or circuit breaker, that hanging call holds a thread hostage. Enough hanging calls, and every thread in the pool is stuck waiting on a dependency that isn't coming back — the entire application goes down, even though the bug is in someone else's system. This is called **cascading failure**, and it is one of the most common real causes of production outages.
 
@@ -98,7 +98,7 @@ Raised automatically, never manually, whenever a loan's `riskTier` gets *worse* 
 
 ### PortfolioSnapshot
 
-A single row per day, aggregating the entire active loan book: total active loans, NPA count and rate, average health score, total exposure (sum of outstanding principal), exposure broken down by loan type, and a count of loans in each risk tier. This is what powers portfolio-level dashboards without recomputing aggregates from scratch on every read.
+A single row per day, aggregating the entire active loan book: total active loans, NPA count and rate, average health score, total exposure (sum of the amounts lent on active loans), exposure broken down by loan type, and a count of loans in each risk tier. This is what powers portfolio-level dashboards without recomputing aggregates from scratch on every read.
 
 ### User
 
@@ -128,21 +128,20 @@ weightedScore = Σ(strategy.score × strategy.weight) / Σ(strategy.weight)
 healthScore = round(clamp(weightedScore, 0, 100))
 ```
 
-**A worked example.** Say a loan is 6 months into a 24-month tenure, has never missed a payment, but the most recent installment is currently overdue (borrower hasn't paid yet this month):
+An installment starts to count the day after its due date. Until then the borrower still has time to pay.
 
-- `PaymentTimelinessStrategy`: 5 of 6 due installments were paid on time → 5/6 × 100 ≈ **83**
-- `OverdueStreakStrategy`: 1 consecutive overdue installment → **70**
-- `PartialPaymentStrategy`: 5 of 6 due installments paid in full → 5/6 × 100 ≈ **83**
-- `OutstandingPrincipalStrategy`: roughly on schedule → close to **100**
+**A worked example.** A 24-month loan at 12% a year has had 6 installments fall due. Five were paid in full and on time; the latest is overdue:
+
+- `PaymentTimelinessStrategy`: 5 of 6 paid on time → **83.3**
+- `OverdueStreakStrategy`: 1 overdue in a row → **70**
+- `PartialPaymentStrategy`: 5 of 6 paid in full → **83.3**
+- `OutstandingPrincipalStrategy`: 82.9% of the principal due so far was collected → **82.9** (slightly under 5/6, because each EMI repays a little more principal than the one before)
 
 ```
-weighted = (83×35 + 70×30 + 83×20 + 100×15) / (35+30+20+15)
-         = (2905 + 2100 + 1660 + 1500) / 100
-         = 8165 / 100
-         = 81.65 → healthScore = 82
+(83.3×35 + 70×30 + 83.3×20 + 82.9×15) / 100 = 79.3 → healthScore = 79
 ```
 
-That score of 82 classifies as `STANDARD` (≥80). If that same borrower misses a *second* consecutive installment, the streak strategy drops from 70 to 40, which alone pulls the weighted score down enough to cross into `WATCH` (60–79) — and because the tier got worse, a `RiskAlert` is automatically raised for the loan's officer. This is the exact mechanism that replaces a human having to notice the pattern manually.
+That is `WATCH` (60–79). The loan was `STANDARD` before, so its officer gets an alert. If the borrower misses the next one too, the score falls to 62; a third miss brings it to 48, which is `STRESS`, and raises another alert.
 
 **Classification cutoffs:** `STANDARD` ≥ 80, `WATCH` ≥ 60, `STRESS` ≥ 40, `NPA` below 40. A brand-new loan with no installments due yet scores 100 by definition (there's nothing to have missed).
 
@@ -172,7 +171,7 @@ SentriLend uses **stateless JWT authentication**. Understanding *why* this shape
 ## 6. Architecture: the settlement ingestion pipeline, step by step
 
 ```
-Client (Postman / Swagger UI / curl)
+Client (the web page, Swagger UI or curl)
        │  HTTPS, JWT bearer token
        ▼
 CorrelationIdFilter → RateLimitFilter → JwtAuthFilter → Spring Security (@PreAuthorize) → Controllers
@@ -220,7 +219,7 @@ Every 15 s, on every instance: unfinished batches whose lease has run out are cl
 - **The lease** answers "is anyone still working on this?" without asking the worker, which may be dead. A live worker keeps renewing it; a dead one can't. If a worker was only slow and another took over, both may try the same row, and the payment is still recorded once because of the two checks below.
 - **A fixed number of row threads**, fewer than the database connection pool has connections, keeps a large file from starving the rest of the app.
 - **Locking the installment row** (`SELECT ... FOR UPDATE`) makes two part-payments for one installment add up. Without it, each could read the total before the other committed, and a fully paid installment would stay "partially paid".
-- **The database unique constraint** is the guarantee that actually cannot be bypassed. Redis is fast but not infallible — a lock can be lost to a crash or network partition — so the database constraint is the backstop that makes duplicate insertion structurally impossible, not just unlikely. Two layers, not redundancy for its own sake: one optimizes for speed, the other guarantees correctness.
+- **The database unique constraint** is the final guarantee. Even if the code above it had a bug, Postgres would refuse to store the same payment reference twice for one installment.
 - **Per-row failure isolation** means one bad row in a large file (bad data, an unknown installment) doesn't fail the whole batch — it is marked FAILED with the reason and the rest continue, which is what "partial failure tolerance" means in practice.
 
 ---
@@ -233,10 +232,10 @@ Every 15 s, on every instance: unfinished batches whose lease has run out are cl
 
 **Role here.** The first version ran one virtual thread per file row, with a semaphore limiting database use. It was replaced by a fixed pool of ordinary threads, for two reasons:
 
-1. **They were no faster.** The limit is the number of database connections, not the number of threads. See the benchmark in the README.
-2. **They hung.** In a one-CPU container on Java 21, 9,000-row uploads stopped partway in 2 of 7 runs. The thread dump showed virtual threads stuck on locks inside the Redis client, with the only carrier thread busy, while others held open database transactions. It never showed up on a laptop with many cores.
+1. **They were no faster.** The limit is the number of database connections, not the number of threads. In the benchmark, recording 5,000 payments ran at 5,403 per second with 15 ordinary threads and 3,467 with virtual threads.
+2. **They hung.** In a one-CPU container on Java 21, 9,000-row uploads stopped partway more than once. The thread dump showed virtual threads stuck on locks inside the Redis client, with the only carrier thread busy, while others held open database transactions. It never showed up on a laptop with many cores.
 
-Virtual threads suit work that waits on many independent things. This work waits on 15 connections.
+Virtual threads suit work that waits on many independent things. This work waits on a small, fixed number of database connections.
 
 ---
 
@@ -282,7 +281,7 @@ Covered in depth in section 5. Industry reason in one line: rolling your own aut
 
 **Why the industry uses it.** Three distinct, common uses: (1) caching data that's expensive to compute or query but doesn't need to be perfectly fresh, (2) rate limiting — counting requests within a time window fast enough to check on every single request, and (3) distributed locking — coordinating "only one of my many server instances should do this right now" across a fleet of machines that don't share memory.
 
-**Role here.** The first two. It caches the portfolio snapshot, which is read often and written once a day, and it rate-limits logins, payments and file uploads across all instances. If Redis goes down the app keeps working: snapshots are read from Postgres and rate limiting pauses. It used to hold a lock for duplicate payments as well; see section 10 for why that was removed.
+**Role here.** The first two. It caches the portfolio snapshot, which is read often and written once a day, and it rate-limits logins, payments and file uploads across all instances. The app needs Redis to start, but keeps working if it goes down later: snapshots are read from Postgres and rate limiting pauses. It used to hold a lock for duplicate payments as well; see section 10 for why that was removed.
 
 ### ShedLock
 
@@ -290,15 +289,15 @@ Covered in depth in section 5. Industry reason in one line: rolling your own aut
 
 **Why the industry uses it.** Any team that runs more than one instance of an app with a cron job hits this problem eventually — usually by noticing duplicated side effects in production, which is a bad way to find out. ShedLock turns "hope only one instance's cron fires" into a guarantee.
 
-**Role here.** Fixes a specific, real, already-identified gap: `ScoringScheduler` and `PortfolioSnapshotScheduler` have no cross-instance coordination today (Problem D, section 2).
+**Role here.** `ScoringScheduler` and `PortfolioSnapshotScheduler` each take a lock before running, so only one instance does the work (Problem D, section 2).
 
 ### Resilience4j
 
 **What it is.** A library providing related fault-tolerance patterns: **circuit breaker** (stop calling a dependency that's clearly failing, instead of hammering it and waiting on every call), **retry** (recover automatically from a transient failure, with backoff so retries don't stampede), and **bulkhead** (cap how many concurrent calls can be in flight to one dependency, so it can't consume every thread in the pool).
 
-**Why the industry uses it.** This is the direct fix for Problem F in section 2 (cascading failure). Without it, one slow external dependency can take down an entire application that has nothing structurally wrong with its own code.
+**Why the industry uses it.** This is the direct fix for Problem E in section 2 (cascading failure). Without it, one slow external dependency can take down an entire application that has nothing structurally wrong with its own code.
 
-**Role here.** Wraps the payment-gateway verification call. Proven with WireMock tests that simulate a failing dependency and show the measured difference in behavior — success rate, and whether the circuit breaker actually opens — with versus without the wrapper.
+**Role here.** Wraps the payment-gateway verification call. WireMock tests simulate a failing gateway and check that calls are retried and that the circuit breaker opens. There is no real gateway behind it.
 
 ### Spring Actuator + Micrometer, Prometheus
 
@@ -317,13 +316,13 @@ Each of these tools exists to answer a different question about correctness, and
 - **WireMock** answers: "does my failure-handling code actually work when a dependency fails?" You cannot reliably ask a real external API to return a 500 error or hang for 30 seconds on demand — WireMock is a fake HTTP server you fully control, so you can simulate exactly the failure you want to test against.
 - **Awaitility** answers a purely practical async-testing question: "how do I assert on something that becomes true eventually, without writing a flaky `Thread.sleep(2000)` and hoping 2 seconds was enough?" It polls a condition until it's true or a timeout is hit.
 
-**Role here.** Unit tests for every service and scoring strategy (fast, no infrastructure). Integration tests — including the deterministic tests that reproduce the duplicate-repayment race condition and the un-locked-scheduler bug — run against real Testcontainers-backed Postgres. WireMock proves the resilience wrappers actually work.
+**Role here.** Unit tests for the scoring rules and the main services (fast, no infrastructure). Integration tests — including the deterministic tests that reproduce the duplicate-repayment race condition and the double-running scheduler bug — run against real Testcontainers-backed Postgres. WireMock proves the resilience wrappers actually work.
 
 ### Web layer plumbing: filters and interceptors
 
 **What they are, and how they differ.** A servlet **Filter** runs at the lowest level, wrapping the *entire* HTTP request/response cycle, before Spring's own dispatching logic even decides which controller to call. A Spring MVC **Interceptor** runs one layer up, around the controller method invocation specifically, and has access to which controller method was actually matched.
 
-**Why this distinction matters here.** Something that must apply to *every single request*, including ones that get rejected before ever reaching a controller (like an unauthenticated request or a rate-limited one), belongs in a Filter — which is why the existing JWT check, and the new correlation-ID and rate-limiting logic, are filters. Something that needs to know the outcome of a specific controller call — like an audit log that records what action actually happened and whether it succeeded — fits better as an interceptor, because it can hook `afterCompletion`, after the controller has run and the response status is known.
+**Why this distinction matters here.** Something that must apply to *every single request*, including ones that get rejected before ever reaching a controller (like an unauthenticated request or a rate-limited one), belongs in a Filter — which is why the JWT check, correlation IDs and rate limiting are filters. Something that needs to know the outcome of a specific controller call — like an audit log that records what action actually happened and whether it succeeded — fits better as an interceptor, because it can hook `afterCompletion`, after the controller has run and the response status is known.
 
 **Role here.** `JwtAuthFilter` authenticates every request. `CorrelationIdFilter` generates a unique ID for each request and attaches it to the logging context (MDC), so every log line produced while handling that request on the request's thread can be tied back to the one request that caused it. `RateLimitFilter` rejects requests over the configured rate before they reach a controller. `AuditLoggingInterceptor` records who did what, on every mutating endpoint — a real compliance expectation for a system handling loan and repayment data.
 
@@ -339,7 +338,7 @@ Each of these tools exists to answer a different question about correctness, and
 
 **The Java Memory Model** governs what one thread is guaranteed to see of another thread's writes. Two threads can genuinely disagree about a value's current state unless there is a defined *happens-before* relationship between them (a lock, a volatile field, a proper synchronization point) — this is why `volatile` alone is not a substitute for a lock: it guarantees visibility of a single variable's value, not atomicity of a multi-step operation like "read, then conditionally write."
 
-**Bounded resources.** An unbounded queue accepting work faster than it can be processed doesn't fail cleanly — it just grows, consuming more and more memory, until the process runs out and crashes in a way that's hard to diagnose after the fact. Here the bounds sit at the edges: a file has at most 10,000 rows and 2 MB, a batch queues at most 500 rows at a time, thread counts are fixed, and uploads are rate limited.
+**Bounded resources.** An unbounded queue accepting work faster than it can be processed doesn't fail cleanly — it just grows, consuming more and more memory, until the process runs out and crashes in a way that's hard to diagnose after the fact. Here the bounds sit at the edges: a file has at most 10,000 rows and 2 MB, a batch queues at most 500 rows at a time, thread counts are fixed (15 row threads by default, 6 on the small free server), and uploads are rate limited.
 
 **Deterministic concurrency testing.** You cannot reliably reproduce a race condition by just "running it a lot and hoping it happens." This project uses `CountDownLatch` to force two threads to start at *exactly* the same moment in a test, making a race reproducible on demand — which is also what makes "write a failing test, then fix the bug, watch the same test pass" a real, provable story instead of an anecdote.
 
@@ -367,7 +366,7 @@ This is also why every performance claim in this project comes from a benchmark 
 
 **Resilience4j is wired with its core config API directly, not a Spring Boot starter.** Composing the circuit breaker, retry and bulkhead programmatically (`Retry ∘ CircuitBreaker ∘ Bulkhead ∘ call`, resilience4j's documented order) avoids depending on a starter whose transitive dependencies aren't independently verified against this Spring Boot version, and keeps the composition visible in one place rather than spread across annotations.
 
-**A benchmark's first number is a question, not an answer.** Comparing executors took three corrections before it was fair: an unbounded run was really measuring connection-pool exhaustion; a second version accidentally skipped the limit; and timing tasks from when they *start* instead of when they are submitted hid the time spent queueing. Once fair, both kinds of thread performed about the same, and the simpler one was kept.
+**A benchmark's first number is a question, not an answer.** Comparing executors took three corrections before it was fair: an unbounded run was really measuring connection-pool exhaustion; a second version accidentally skipped the limit; and timing tasks from when they *start* instead of when they are submitted hid the time spent queueing. It also needed a warm-up run, because Java is slow until its busiest code is compiled. Once fair, ordinary threads were the faster of the two.
 
 **Kafka was considered and left out.** Its main benefit here would be surviving a crash mid-batch. Postgres already holds the payments, so keeping the rows and a lease there gives the same guarantee without another system to run. Kafka would earn its place if several services needed to consume the same events.
 
@@ -382,7 +381,7 @@ Read in this order; each step gives you the context the next one assumes.
 3. **JWT auth & Spring Security**: `JwtAuthFilter`, `SecurityConfig` (section 5 above).
 4. **SQL migrations with Flyway**: why versioned schema changes replace `ddl-auto=update`.
 5. **Concurrency fundamentals**: threads, bounded thread pools, the Java Memory Model basics (section 8).
-6. **Idempotency and distributed locking**: why the same event arriving twice must never be double-processed, and the two independent layers that guarantee it here.
+6. **Idempotency and locking**: why the same event arriving twice must never be processed twice, and how a row lock and a unique constraint guarantee it here.
 7. **Resilience patterns**: circuit breaker, retry with backoff, bulkhead — and the cascading-failure scenario they prevent.
 8. **Observability basics**: what a metric is for, and why percentiles matter more than averages (section 9).
 
@@ -392,12 +391,10 @@ Read in this order; each step gives you the context the next one assumes.
 - **Race condition**: a bug caused by the relative timing of concurrent operations, not by any single operation being wrong on its own.
 - **At-least-once delivery**: a messaging guarantee that a message will be delivered one or more times, never zero — meaning consumers must expect and safely handle duplicates.
 - **Circuit breaker**: a mechanism that stops calling a failing dependency for a cooldown period, instead of continuing to call it and wait on every failure.
-- **Dead-letter topic/queue**: where a message goes after it has failed processing more times than a configured retry limit allows, so it's preserved and inspectable instead of silently lost.
 - **p95 / p99 latency**: the response time under which 95% / 99% of requests complete — a way of measuring the worst common experience, not just the typical one.
 - **Virtual thread**: a JVM-managed, cheap-to-create thread that can be unmounted from its OS thread while blocked on I/O, letting a small number of OS threads serve a very large number of concurrently-blocked logical threads.
 - **Strategy pattern**: a design pattern where an algorithm is broken into interchangeable, independently swappable implementations of a common interface, selected or combined by a separate coordinating class.
-- **Tenant isolation**: ensuring one user/organization's data is never visible to another's — noted in this document as a gap the current system does not yet fully enforce.
 
 ---
 
-This document describes the design and the reasoning behind it. See `README.md` for setup, and the engineering-highlights table there for the measured numbers backing the claims above.
+This document describes the design and the reasoning behind it. See `README.md` for setup, and its "What was tested" table for the measured results.

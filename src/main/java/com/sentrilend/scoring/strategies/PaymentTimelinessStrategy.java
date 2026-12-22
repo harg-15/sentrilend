@@ -17,7 +17,7 @@ public class PaymentTimelinessStrategy implements ScoringStrategy {
     public double computeScore(Loan loan, List<LoanInstallment> installments, List<Repayment> repayments) {
         LocalDate today = LocalDate.now();
         List<LoanInstallment> dueInstallments = installments.stream()
-                .filter(i -> !i.getDueDate().isAfter(today))
+                .filter(i -> i.getDueDate().isBefore(today))
                 .toList();
 
         if (dueInstallments.isEmpty()) return 100.0;

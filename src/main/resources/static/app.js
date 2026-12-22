@@ -41,8 +41,11 @@ function shortRupees(n) {
   if (n >= 1e5) return `₹${(n / 1e5).toFixed(1)} lakh`;
   return rupees(n);
 }
-const day = d => new Date(d).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
-const isoToday = () => new Date().toLocaleDateString('en-CA'); // yyyy-mm-dd, local time
+// Dates belong to the lender in India, so a visitor in another time zone sees the same ones.
+const INDIA = { timeZone: 'Asia/Kolkata' };
+const serverTime = text => new Date(`${text.slice(0, 19)}${text.length > 10 ? '' : 'T00:00:00'}+05:30`);
+const day = text => serverTime(text).toLocaleDateString('en-IN', { ...INDIA, day: 'numeric', month: 'short', year: 'numeric' });
+const isoToday = () => new Date().toLocaleDateString('en-CA', INDIA); // yyyy-mm-dd
 const plural = (n, word) => `${n.toLocaleString('en-IN')} ${word}${n === 1 ? '' : 's'}`;
 const can = (...roles) => roles.includes(user?.role);
 
@@ -60,18 +63,62 @@ async function api(path, options = {}) {
     throw new Error('Signed out');
   }
   const body = await res.json().catch(() => null);
-  if (!res.ok) throw new Error(body?.message || body?.error || `The server answered with error ${res.status}.`);
+  if (!res.ok) throw Object.assign(new Error(body?.message || body?.error || `The server answered with error ${res.status}.`), { status: res.status });
   return body;
 }
 
 const problem = e => h('p', { class: 'message', role: 'alert' }, e.message);
 const tierLabel = tier => h('span', { class: tier }, h('span', { class: 'dot' }), TIER_NAME[tier]);
 
-function table(columns, rows, empty) {
+/**
+ * Engraved line patterns like the ones on banknotes and loan bonds: the same
+ * wave drawn several times, shifted a little each time.
+ */
+function rosette() {
+  const art = svg('svg', { class: 'rosette', viewBox: '-500 -500 1000 1000', 'aria-hidden': 'true' });
+  const ring = (radius, swing, petals, lines, colour) => {
+    for (let k = 0; k < lines; k++) {
+      let d = '';
+      for (let i = 0; i <= 720; i++) {
+        const a = i * Math.PI / 360;
+        const r = radius + swing * Math.sin(petals * a + k * 2 * Math.PI / lines) * (0.72 + 0.28 * Math.cos(petals / 2 * a));
+        d += `${i ? 'L' : 'M'}${(r * Math.cos(a)).toFixed(1)} ${(r * Math.sin(a)).toFixed(1)}`;
+      }
+      art.append(svg('path', { d, fill: 'none', stroke: colour, 'stroke-width': 1.1 }));
+    }
+  };
+  ring(455, 26, 48, 6, '#f2bd45');
+  ring(335, 88, 16, 16, '#9fd1b9');
+  ring(205, 58, 12, 12, '#f2bd45');
+  ring(120, 24, 24, 5, '#9fd1b9');
+  art.append(svg('text', { x: 0, y: 44, 'text-anchor': 'middle' }, '₹'));
+  return art;
+}
+
+function ribbon() {
+  const art = svg('svg', { class: 'ribbon', viewBox: '0 0 1000 300', preserveAspectRatio: 'xMaxYMid slice', 'aria-hidden': 'true' });
+  for (let k = 0; k < 18; k++) {
+    let d = '';
+    for (let x = 0; x <= 1000; x += 5) {
+      const y = 130 + 95 * Math.sin(x / 95 + k * Math.PI / 9) * Math.cos(x / 310 + k / 40);
+      d += `${x ? 'L' : 'M'}${x} ${y.toFixed(1)}`;
+    }
+    art.append(svg('path', { d, fill: 'none', stroke: k % 3 ? '#9fd1b9' : '#f2bd45', 'stroke-width': 0.9 }));
+  }
+  return art;
+}
+
+/** The green band with the page's title, then its content. */
+const page = (title, intro, ...content) => [
+  h('div', { class: 'lead' }, ribbon(), h('h1', {}, title), h('p', {}, intro)),
+  h('div', { class: 'wrap' }, content)];
+
+function table(columns, rows, empty, onRow) {
   if (!rows.length) return h('p', { class: 'muted' }, empty);
   return h('div', { class: 'scroll' }, h('table', {},
-    h('thead', {}, h('tr', {}, columns.map(c => h('th', { class: c.num && 'num', scope: 'col' }, c.name)))),
-    h('tbody', {}, rows.map(r => h('tr', {}, columns.map(c => h('td', { class: c.num ? 'num' : c.wrap && 'wrap' }, c.cell(r))))))));
+    h('thead', {}, h('tr', {}, columns.map(c => h('th', { class: [c.num && 'num', c.extra && 'extra'].filter(Boolean).join(' ') || null, scope: 'col' }, c.name)))),
+    h('tbody', {}, rows.map(r => h('tr', { class: onRow && 'go', onclick: onRow && (() => onRow(r)) },
+      columns.map(c => h('td', { class: [c.num && 'num', c.wrap && 'wrapped', c.extra && 'extra'].filter(Boolean).join(' ') || null, 'data-label': c.name }, c.cell(r))))))));
 }
 
 // ---------- signing in ----------
@@ -79,6 +126,8 @@ function table(columns, rows, empty) {
 async function signIn(username, password, errorBox) {
   errorBox.replaceChildren();
   view.querySelectorAll('button').forEach(b => { b.disabled = true; });
+  const slow = setTimeout(() => errorBox.replaceChildren(h('p', { role: 'status' },
+    'Waking the server up. It sleeps when nobody is using it, so this can take a minute.')), 2500);
   try {
     user = await api('/auth/login', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username, password }),
@@ -89,6 +138,8 @@ async function signIn(username, password, errorBox) {
   } catch (e) {
     errorBox.replaceChildren(problem(e));
     view.querySelectorAll('button').forEach(b => { b.disabled = false; });
+  } finally {
+    clearTimeout(slow);
   }
 }
 
@@ -105,23 +156,23 @@ function showSignIn(message) {
   const errors = h('div', {}, message ? h('p', { class: 'message', role: 'status' }, message) : null);
   const username = h('input', { name: 'username', autocomplete: 'username', required: true });
   const password = h('input', { name: 'password', type: 'password', autocomplete: 'current-password', required: true });
-  view.replaceChildren(h('div', { class: 'signin' },
-    h('div', {},
-      h('h1', {}, 'See which loans are going bad before they do.'),
-      h('p', {}, 'SentriLend scores every loan from how it is being repaid, warns the loan officer when one slips, and processes bulk payment files without ever counting a payment twice.'),
-      h('div', { class: 'specimen', 'aria-hidden': 'true' },
-        [['STANDARD', 9], ['STANDARD', 6], ['STANDARD', 7], ['STANDARD', 4], ['WATCH', 5], ['STRESS', 3], ['NPA', 4]]
-          .map(([tier, size]) => h('div', { class: `tile ${tier}`, style: `flex-grow:${size}` }))),
+  const demo = (name, title, detail) => h('button', { type: 'button', onclick: () => signIn(name, DEMO_PASSWORD, errors) },
+    title, h('span', {}, detail));
+  view.replaceChildren(h('div', { class: 'signin' }, rosette(),
+    h('div', { class: 'copy' },
+      h('strong', { class: 'brand' }, h('img', { src: '/favicon.svg', alt: '' }), 'SentriLend'),
+      h('h1', {}, 'Spot bad loans early.'),
+      h('p', {}, 'SentriLend scores every loan from how it is being repaid, warns the loan officer when one slips, and processes bulk payment files without counting a payment twice.'),
       h('div', { class: 'demo' },
-        h('h2', {}, 'Try the demo'),
-        h('button', { type: 'button', onclick: () => signIn('demo_analyst', DEMO_PASSWORD, errors) }, 'Explore as a risk analyst'),
-        h('button', { type: 'button', onclick: () => signIn('demo_officer', DEMO_PASSWORD, errors) }, 'Process payments as a loan officer'),
-        h('p', { class: 'muted' }, 'All people and loans in the demo are made up.'))),
-    h('form', { onsubmit: e => { e.preventDefault(); signIn(username.value, password.value, errors); } },
-      h('h2', {}, 'Sign in'), errors,
-      h('label', {}, 'Username', username),
-      h('label', {}, 'Password', password),
-      h('button', {}, 'Sign in'))));
+        demo('demo_analyst', 'Explore as a risk analyst', 'See the loan book, scores and alerts'),
+        demo('demo_officer', 'Process payments as a loan officer', 'Upload a file and watch it run')),
+      errors,
+      h('p', { class: 'small' }, 'This is a demo. All people and loans are made up.'),
+      h('details', {}, h('summary', {}, 'Sign in with your own account'),
+        h('form', { onsubmit: e => { e.preventDefault(); signIn(username.value, password.value, errors); } },
+          h('label', {}, 'Username', username),
+          h('label', {}, 'Password', password),
+          h('button', { class: 'quiet' }, 'Sign in'))))));
 }
 
 // ---------- loans ----------
@@ -147,23 +198,34 @@ function layout(loans, box, out = []) {
 function book(loans) {
   const sorted = [...loans].sort((a, b) =>
     TIERS.indexOf(b.riskTier) - TIERS.indexOf(a.riskTier) || b.principal - a.principal);
-  const map = h('div', { class: 'map' });
+  const map = h('div', { class: 'map fresh' });
   let drawnWidth = 0;
   new ResizeObserver(() => {
     const W = map.clientWidth, H = map.clientHeight;
     if (!sorted.length || W === drawnWidth) return;
+    if (drawnWidth) map.classList.remove('fresh'); // animate the first drawing only
     drawnWidth = W;
-    map.replaceChildren(...layout(sorted, { x: 0, y: 0, w: W, h: H }).map(({ loan: l, x, y, w, h: tall }) => {
+    map.replaceChildren(...layout(sorted, { x: 0, y: 0, w: W, h: H }).map(({ loan: l, x, y, w, h: tall }, i) => {
       const label = `${l.borrowerName}, ${shortRupees(l.principal)}, ${TIER_NAME[l.riskTier]}, score ${l.healthScore}`;
-      const fits = w > 84 && tall > 46;
+      const fits = w > 84 && tall > 62;
+      const roomy = w > 120 && tall > 115;
       return h('button', {
-        type: 'button', class: `tile ${l.riskTier}`, title: label, 'aria-label': label,
-        style: `left:${x}px;top:${y}px;width:${w - 3}px;height:${tall - 3}px`, onclick: () => openLoan(l),
-      }, fits ? [l.borrowerName, h('span', {}, shortRupees(l.principal))] : null);
+        type: 'button', class: `tile ${l.riskTier}`, title: label, 'aria-label': fits ? null : label,
+        style: `left:${x}px;top:${y}px;width:${w - 5}px;height:${tall - 5}px;--i:${i}${fits ? '' : ';padding:0'}`, onclick: () => openLoan(l),
+      }, fits ? [l.borrowerName, h('span', {}, shortRupees(l.principal)), roomy && h('b', {}, String(l.healthScore))] : null);
     }));
   }).observe(map);
   return h('div', {}, map,
-    h('ul', { class: 'key' }, TIERS.map(t => h('li', {}, tierLabel(t), ` ${loans.filter(l => l.riskTier === t).length}`))));
+    h('ul', { class: 'key' }, TIERS.map(t => h('li', {}, tierLabel(t), h('b', {}, String(loans.filter(l => l.riskTier === t).length)))),
+      h('li', { class: 'hint' }, 'Bigger tile, bigger loan. The number is its health score.')));
+}
+
+function scoreRing(loan) {
+  const circle = props => svg('circle', { cx: 60, cy: 60, r: 50, fill: 'none', 'stroke-width': 13, ...props });
+  return svg('svg', { class: `ring ${loan.riskTier}`, viewBox: '0 0 120 120', role: 'img', 'aria-label': `Health score ${loan.healthScore} of 100` },
+    circle({ stroke: '#e4eeea' }),
+    circle({ style: 'stroke:var(--tier)', pathLength: 100, 'stroke-dasharray': `${loan.healthScore} 100`, transform: 'rotate(-90 60 60)' }),
+    svg('text', { x: 60, y: 72, 'text-anchor': 'middle' }, String(loan.healthScore)));
 }
 
 async function openLoan(loan) {
@@ -171,10 +233,11 @@ async function openLoan(loan) {
   dialog.replaceChildren(
     h('div', { class: 'head' }, h('h2', { id: 'loan-title' }, loan.borrowerName),
       h('button', { class: 'quiet', type: 'button', onclick: () => dialog.close() }, 'Close')),
+    h('div', { class: 'verdict' }, scoreRing(loan),
+      h('div', {}, h('strong', {}, tierLabel(loan.riskTier)), h('p', { class: 'muted' }, 'Health score out of 100, from how the loan is being repaid.'))),
     h('dl', { class: 'facts' }, [
-      ['Health score', `${loan.healthScore} of 100`], ['Risk', tierLabel(loan.riskTier)],
       ['Loan', `${TYPE_NAME[loan.loanType]}, ${shortRupees(loan.principal)}`],
-      ['Interest', `${loan.interestRate}% a year`], ['Monthly instalment', rupees(loan.emiAmount)],
+      ['Interest', `${loan.interestRate}% a year`], ['Monthly installment', rupees(loan.emiAmount)],
       ['Started', day(loan.disbursementDate)],
     ].map(([k, v]) => h('div', {}, h('dt', {}, k), h('dd', {}, v)))),
     body);
@@ -186,12 +249,12 @@ async function openLoan(loan) {
     const text = { paid: 'paid', missed: 'missed', part: 'partly paid', '': 'not due yet' };
     const missed = rows.filter(i => kind(i) === 'missed').length;
     body.replaceChildren(
-      h('h2', {}, missed ? `${plural(missed, 'instalment')} missed` : 'Every instalment due so far is paid'),
+      h('h2', {}, missed ? `${plural(missed, 'installment')} missed` : 'Every installment due so far is paid'),
       h('div', { class: 'strip', role: 'list' }, rows.map(i => {
-        const label = `Instalment ${i.installmentNumber}, due ${day(i.dueDate)}, ${rupees(i.totalAmount)}: ${text[kind(i)]}`;
+        const label = `Installment ${i.installmentNumber}, due ${day(i.dueDate)}, ${rupees(i.totalAmount)}: ${text[kind(i)]}`;
         return h('div', { class: `cell ${kind(i)}`, role: 'listitem', title: label, 'aria-label': label }, String(i.installmentNumber));
       })),
-      h('p', { class: 'muted' }, 'One box per monthly instalment. Filled: paid. Red: missed. Empty: not due yet.'));
+      h('p', { class: 'muted' }, 'One box per monthly installment. Green is paid, red is missed, empty is not due yet.'));
   } catch (e) { body.replaceChildren(problem(e)); }
 }
 
@@ -205,62 +268,85 @@ async function showLoans(show) {
       .filter(l => (!tier.value || l.riskTier === tier.value) && l.borrowerName.toLowerCase().includes(name.value.trim().toLowerCase()))
       .sort((a, b) => a.healthScore - b.healthScore);
     list.replaceChildren(table([
-      { name: 'Borrower', cell: l => h('button', { class: 'quiet', type: 'button', onclick: () => openLoan(l) }, l.borrowerName) },
+      { name: 'Borrower', cell: l => h('button', { class: 'link', type: 'button' }, l.borrowerName) }, // the row handles the click
       { name: 'Risk', cell: l => tierLabel(l.riskTier) },
-      { name: 'Score', num: true, cell: l => String(l.healthScore) },
+      { name: 'Health score', cell: l => h('span', { class: `meter ${l.riskTier}` }, h('b', {}, String(l.healthScore)), h('i', { style: `--score:${l.healthScore}%` })) },
       { name: 'Type', cell: l => TYPE_NAME[l.loanType] },
       { name: 'Amount', num: true, cell: l => rupees(l.principal) },
-      { name: 'Instalment', num: true, cell: l => rupees(l.emiAmount) },
-      { name: 'Started', cell: l => day(l.disbursementDate) },
-    ], rows, 'No loans match. Clear the search or choose another risk level.'));
+      { name: 'Installment', num: true, extra: true, cell: l => rupees(l.emiAmount) },
+      { name: 'Started', extra: true, cell: l => day(l.disbursementDate) },
+    ], rows, 'No loans match. Clear the search or choose another risk level.', openLoan));
   }
   draw();
-  show(h('h1', {}, 'Loans'), h('p', { class: 'muted' }, 'Lowest scores first. Open a borrower to see their payment schedule.'),
-    h('div', { class: 'tools' }, h('label', {}, 'Risk', tier), h('label', {}, 'Borrower name', name)), list);
+  show(...page('Loans', 'Lowest scores first. Select a loan to see its payment schedule.',
+    h('div', { class: 'panel' }, h('div', { class: 'tools' }, h('label', {}, 'Risk', tier), h('label', {}, 'Borrower name', name)), list)));
 }
 
 // ---------- portfolio ----------
 
 function trend(history) {
   const points = [...history].reverse();
-  const W = 520, H = 190, L = 34, R = 44, T = 14, B = 26;
+  const W = window.innerWidth < 640 ? 340 : 640, H = 230, L = 34, R = 12, T = 12, B = 28;
   const values = points.map(p => p.avgHealthScore);
   const lo = Math.floor(Math.min(...values) / 5) * 5 - 5, hi = Math.min(100, Math.ceil(Math.max(...values) / 5) * 5);
-  const x = i => L + i * (W - L - R) / Math.max(1, points.length - 1);
+  // Placed by date, not by position, so a night without a snapshot leaves a gap of the right size.
+  const times = points.map(p => serverTime(p.snapshotDate).getTime());
+  const span = times.at(-1) - times[0] || 1;
+  const x = i => L + (times[i] - times[0]) / span * (W - L - R);
   const y = v => T + (hi - v) * (H - T - B) / (hi - lo);
   const last = points.length - 1;
+  const number = h('b', {}), when = h('span', { class: 'muted' });
+  const guide = svg('line', { y1: T, y2: H - B, stroke: '#93afa5' });
+  const dot = svg('circle', { r: 6, fill: '#0d6b58', stroke: '#fff', 'stroke-width': 2.5 });
+  const pick = i => {
+    number.textContent = values[i].toFixed(1);
+    when.textContent = `average on ${day(points[i].snapshotDate)}`;
+    guide.setAttribute('x1', x(i)); guide.setAttribute('x2', x(i));
+    dot.setAttribute('cx', x(i)); dot.setAttribute('cy', y(values[i]));
+  };
   const chart = svg('svg', { class: 'trend', viewBox: `0 0 ${W} ${H}`, role: 'img',
     'aria-label': `Average health score, from ${values[0].toFixed(1)} on ${day(points[0].snapshotDate)} to ${values[last].toFixed(1)} on ${day(points[last].snapshotDate)}` });
   for (const v of [lo, (lo + hi) / 2, hi]) {
-    chart.append(svg('line', { x1: L, x2: W - R, y1: y(v), y2: y(v), stroke: '#d9ddea' }),
-      svg('text', { x: L - 6, y: y(v) + 4, 'text-anchor': 'end' }, String(v)));
+    chart.append(svg('line', { x1: L, x2: W - R, y1: y(v), y2: y(v), stroke: '#dbe7e1' }),
+      svg('text', { x: L - 8, y: y(v) + 5, 'text-anchor': 'end' }, String(v)));
   }
+  const line = values.map((v, i) => `${x(i)},${y(v)}`).join(' ');
   chart.append(
-    svg('polyline', { points: values.map((v, i) => `${x(i)},${y(v)}`).join(' '), fill: 'none', stroke: '#3a3f9e', 'stroke-width': 2.5, 'stroke-linejoin': 'round' }),
-    svg('circle', { cx: x(last), cy: y(values[last]), r: 4, fill: '#3a3f9e' }),
-    svg('text', { x: x(last) + 8, y: y(values[last]) + 4, style: 'font-weight:700;fill:#1b1f3b' }, values[last].toFixed(1)),
+    svg('polygon', { points: `${x(0)},${H - B} ${line} ${x(last)},${H - B}`, fill: '#9fd1b9', 'fill-opacity': 0.35 }),
+    svg('polyline', { points: line, fill: 'none', stroke: '#0d6b58', 'stroke-width': 3, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }),
+    guide, dot,
     svg('text', { x: L, y: H - 6 }, day(points[0].snapshotDate)),
     svg('text', { x: W - R, y: H - 6, 'text-anchor': 'end' }, day(points[last].snapshotDate)));
-  points.forEach((p, i) => chart.append(svg('rect', { x: x(i) - 7, y: T, width: 14, height: H - T - B, fill: 'transparent' },
-    svg('title', {}, `${day(p.snapshotDate)}: ${p.avgHealthScore.toFixed(1)}`))));
-  return chart;
+  chart.addEventListener('pointermove', e => {
+    const box = chart.getBoundingClientRect();
+    const at = (e.clientX - box.left) / box.width * W;
+    pick(points.reduce((best, _, i) => Math.abs(x(i) - at) < Math.abs(x(best) - at) ? i : best, 0));
+  });
+  chart.addEventListener('pointerleave', () => pick(last));
+  pick(last);
+  return h('div', {}, h('p', { class: 'now' }, number, when), chart);
 }
 
 async function showPortfolio(show) {
-  const [latest, history, loans] = await Promise.all([api('/portfolio/latest'), api('/portfolio/history'), api('/loans?status=ACTIVE')]);
+  const [latest, history, loans] = await Promise.all([
+    api('/portfolio/latest').catch(e => { if (e.status === 404) return null; throw e; }), // no nightly run yet
+    api('/portfolio/history'), api('/loans?status=ACTIVE')]);
+  if (!latest || !loans.length) {
+    show(...page('Nothing to show yet', 'The portfolio appears here after the first nightly run with active loans.'));
+    return;
+  }
   const types = [['Home', latest.homeLoansExposure], ['Vehicle', latest.vehicleLoansExposure], ['Personal', latest.personalLoansExposure]];
   const biggest = Math.max(...types.map(t => t[1]), 1);
   const bad = loans.filter(l => l.riskTier === 'NPA').length;
-  show(
-    h('h1', {}, `${shortRupees(latest.totalExposure)} lent across ${plural(loans.length, 'loan')}. ${bad === 0 ? 'None are' : bad === 1 ? 'One is' : bad + ' are'} non-performing.`),
-    h('p', { class: 'muted' }, `Scores and totals from ${day(latest.snapshotDate)}. They are updated every night.`),
-    h('section', {}, h('h2', {}, 'The loan book'),
-      h('p', { class: 'muted' }, 'One tile per loan, sized by the amount lent, riskiest first. Select one to see its payments.'), book(loans)),
+  show(...page(
+    `${shortRupees(latest.totalExposure)} lent. ${bad === 0 ? 'No loans have' : bad === 1 ? 'One loan has' : `${bad}\u00a0loans have`} gone bad.`,
+    `${plural(loans.length, 'active loan')}, scored on ${day(latest.snapshotDate)}. Select a tile to see its payments.`,
+    book(loans),
     h('div', { class: 'split' },
-      h('section', {}, h('h2', {}, 'Average health score, last 30 days'), trend(history)),
-      h('section', {}, h('h2', {}, 'Amount lent by loan type'),
-        h('div', { class: 'bars' }, types.flatMap(([name, amount]) => [
-          h('span', {}, name), h('i', { style: `width:${Math.max(1, amount / biggest * 100)}%` }), h('span', {}, shortRupees(amount))])))));
+      h('section', { class: 'panel' }, h('h2', {}, 'Health of the loan book'), trend(history)),
+      h('section', { class: 'panel' }, h('h2', {}, 'Amount lent by loan type'),
+        h('div', { class: 'bars' }, types.map(([name, amount]) => h('section', {},
+          h('div', {}, h('span', {}, name), h('b', {}, shortRupees(amount))), h('i', { style: `width:${Math.max(1, amount / biggest * 100)}%` }))))))));
 }
 
 // ---------- alerts ----------
@@ -279,30 +365,30 @@ async function showAlerts(show) {
   }
   alerts.sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status) || TIERS.indexOf(b.newTier) - TIERS.indexOf(a.newTier));
   const open = alerts.filter(a => a.status === 'OPEN').length;
-  show(h('h1', {}, open ? `${plural(open, 'open alert')}` : 'No open alerts'),
-    h('p', { class: 'muted' }, 'An alert is raised when a loan’s nightly score drops it into a worse risk level.'), errors,
+  show(...page(open ? plural(open, 'open alert') : 'No open alerts',
+    'An alert is raised when a loan’s nightly score drops it into a worse risk level.', h('div', { class: 'panel' }, errors,
     table([
       { name: 'Borrower', cell: a => a.borrowerName },
       { name: 'Was', cell: a => tierLabel(a.previousTier) },
       { name: 'Now', cell: a => tierLabel(a.newTier) },
       { name: 'Raised', cell: a => day(a.alertDate) },
-      { name: 'Status', cell: a => names[a.status] },
+      { name: 'Status', cell: a => h('span', { class: `status ${a.status}` }, names[a.status]) },
       ...(editable ? [{ name: 'Action', cell: a => a.status === 'RESOLVED' ? '' : h('button', {
         class: 'quiet', type: 'button', onclick: () => move(a, a.status === 'OPEN' ? 'ACKNOWLEDGED' : 'RESOLVED'),
       }, a.status === 'OPEN' ? 'Start handling' : 'Mark resolved') }] : []),
-    ], alerts, 'Nothing has slipped. New alerts appear here after the nightly scoring.'));
+    ], alerts, 'Nothing has slipped. New alerts appear here after the nightly scoring.'))));
 }
 
 // ---------- payments ----------
 
-/** A realistic file: payments for real instalments, one repeated line and two broken ones. */
+/** A realistic file: payments for real installments, one repeated line and two broken ones. */
 async function sampleFile() {
   const loans = (await api('/loans?status=ACTIVE')).filter(l => l.riskTier === 'STANDARD').sort(() => Math.random() - 0.5).slice(0, 6);
   if (!loans.length) throw new Error('There are no active loans to make a sample from.');
   const schedules = await Promise.all(loans.map(l => api(`/loans/${l.id}/installments`)));
   const today = isoToday();
   const run = Date.now().toString(36);
-  const lines = schedules.flat().filter(i => i.status !== 'PAID' && i.dueDate > today)
+  const lines = schedules.flat().filter(i => i.dueDate > today && i.totalAmount - i.totalPaid >= 100)
     .map((i, n) => `${run}-${n + 1},${i.id},100.00,${today}`);
   lines.push(lines[0], `${run}-x1,not-a-number,100.00,${today}`, `${run}-x2,999999999,100.00,${today}`);
   return new File(['externalTransactionId,installmentId,amountPaid,paymentDate\n' + lines.join('\n') + '\n'],
@@ -310,16 +396,16 @@ async function sampleFile() {
 }
 
 async function showPayments(show, isCurrent) {
-  const result = h('section', { 'aria-live': 'polite', hidden: true });
+  const result = h('section', { class: 'panel', 'aria-live': 'polite', hidden: true });
   const recent = h('div', {});
 
   const drawRecent = async () => {
     const batches = await api('/settlements/batches');
     recent.replaceChildren(table([
-      { name: 'File', cell: b => h('button', { class: 'quiet', type: 'button', onclick: () => follow(b.id) }, b.sourceFileName) },
-      { name: 'Uploaded', cell: b => new Date(b.createdAt).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' }) },
-      { name: 'Status', cell: b => STATUS_NAME[b.status] },
-      { name: 'Rows', num: true, cell: b => b.totalRecords.toLocaleString('en-IN') },
+      { name: 'File', cell: b => h('button', { class: 'link', type: 'button', onclick: () => follow(b.id).catch(e => result.replaceChildren(problem(e))) }, b.sourceFileName) },
+      { name: 'Uploaded', cell: b => serverTime(b.createdAt).toLocaleString('en-IN', { ...INDIA, dateStyle: 'medium', timeStyle: 'short' }) },
+      { name: 'Status', cell: b => STATUS_NAME[b.status].split(',')[0] },
+      { name: 'Rows', num: true, extra: true, cell: b => b.totalRecords.toLocaleString('en-IN') },
       { name: 'Recorded', num: true, cell: b => b.processedCount.toLocaleString('en-IN') },
       { name: 'Already seen', num: true, cell: b => b.duplicateCount.toLocaleString('en-IN') },
       { name: 'Failed', num: true, cell: b => b.failedCount.toLocaleString('en-IN') },
@@ -330,31 +416,51 @@ async function showPayments(show, isCurrent) {
   async function follow(id, file) {
     const turn = ++following;
     result.hidden = false;
+    result.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    let lost = 0;
     for (;;) {
-      const b = await api(`/settlements/batch/${id}`);
+      let b;
+      try {
+        b = await api(`/settlements/batch/${id}`);
+        lost = 0;
+      } catch (e) {
+        // The file carries on after a restart, so keep asking for up to two minutes.
+        if (!user || turn !== following || !isCurrent()) return;
+        if ((e.status && e.status < 500) || ++lost > 40) throw e;
+        result.replaceChildren(h('h2', {}, 'Lost contact with the server'), h('p', {}, 'Your file is saved. Reconnecting…'));
+        await new Promise(r => setTimeout(r, 3000));
+        continue;
+      }
       if (turn !== following || !isCurrent()) return;
       const done = b.completedAt !== null;
+      const known = b.processedCount + b.duplicateCount;
       const part = n => `width:${n / b.totalRecords * 100}%`;
       const failures = done && b.failedCount ? await api(`/settlements/batch/${id}/failures`) : [];
       if (turn !== following || !isCurrent()) return;
-      result.replaceChildren(
-        h('h2', {}, `${b.sourceFileName}: ${STATUS_NAME[b.status].toLowerCase()}`),
+      result.replaceChildren(...[
+        h('h2', {}, `${b.sourceFileName}: ${done && !known ? 'finished, every row failed' : STATUS_NAME[b.status].toLowerCase()}`),
         h('div', { class: 'progress', 'aria-hidden': 'true' }, h('i', { class: 'new', style: part(b.processedCount) }),
           h('i', { class: 'dup', style: part(b.duplicateCount) }), h('i', { class: 'bad', style: part(b.failedCount) })),
-        h('p', {}, `${plural(b.processedCount, 'payment')} recorded, ${b.duplicateCount} already seen and skipped, ${b.failedCount} failed, out of ${plural(b.totalRecords, 'row')}.`),
-        done && file && h('p', {}, h('button', { class: 'quiet', type: 'button', onclick: () => upload(file) }, 'Upload the same file again'),
-          h('span', { class: 'muted' }, ' Every payment will be recognised and none counted twice.')),
+        h('div', { class: 'counts' }, [['new', b.processedCount, 'recorded'], ['dup', b.duplicateCount, 'already seen, skipped'], ['bad', b.failedCount, 'failed']]
+          .map(([kind, n, label]) => h('div', {}, h('b', {}, n.toLocaleString('en-IN')), h('i', { class: kind }), label))),
+        done && file && known > 0 && h('div', { class: 'row' }, h('button', { class: 'quiet', type: 'button', onclick: () => upload(file) }, 'Upload the same file again'),
+          h('span', { class: 'muted' }, 'Every payment will be recognised and none counted twice.')),
         failures.length ? table([
           { name: 'Line', num: true, cell: f => String(f.rowNumber) },
           { name: 'Problem', wrap: true, cell: f => f.errorMessage || 'Unknown' },
-          { name: 'Row in the file', cell: f => f.rawLine.slice(0, 80) }], failures, '') : null);
+          { name: 'Row in the file', wrap: true, cell: f => f.rawLine.slice(0, 80) }], failures, '') : null].filter(Boolean));
       if (done) { await drawRecent(); return; }
       await new Promise(r => setTimeout(r, 700));
     }
   }
 
   async function upload(file) {
+    following++; // stop showing the previous file
     result.hidden = false;
+    if (file.size > 2 * 1024 * 1024) {
+      result.replaceChildren(problem(new Error(`${file.name} is larger than 2 MB. Split it into smaller files.`)));
+      return;
+    }
     result.replaceChildren(h('p', {}, `Uploading ${file.name}…`));
     try {
       const form = new FormData();
@@ -370,17 +476,20 @@ async function showPayments(show, isCurrent) {
     try { await upload(await sampleFile()); } catch (e) { result.hidden = false; result.replaceChildren(problem(e)); }
     sample.disabled = false;
   } }, 'Try a sample file');
-  const drop = h('div', { class: 'drop',
+  const drop = h('div', { class: 'drop panel',
     ondragover: e => { e.preventDefault(); drop.classList.add('over'); },
     ondragleave: () => drop.classList.remove('over'),
     ondrop: e => { e.preventDefault(); drop.classList.remove('over'); if (e.dataTransfer.files[0]) upload(e.dataTransfer.files[0]); },
-  }, h('div', {}, h('strong', {}, 'Drop a CSV file here'), h('div', { class: 'muted' }, 'Columns: externalTransactionId, installmentId, amountPaid, paymentDate')),
+  }, svg('svg', { viewBox: '0 0 56 56', 'aria-hidden': 'true' },
+    svg('path', { d: 'M10 4h25l11 11v37H10z', fill: '#9fd1b9' }), svg('path', { d: 'M35 4v11h11z', fill: '#0d6b58' }),
+    svg('path', { d: 'M28 44V24m-9 9 9-9 9 9', fill: 'none', stroke: '#0b3b34', 'stroke-width': 4, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' })),
+  h('div', {}, h('strong', {}, 'Drop a CSV file here'), h('div', { class: 'muted' }, 'Columns: externalTransactionId, installmentId, amountPaid, paymentDate')),
   h('div', { class: 'row' }, h('button', { type: 'button', onclick: () => picker.click() }, 'Choose a file'), sample, picker));
 
   await drawRecent();
-  show(h('h1', {}, 'Payment files'),
-    h('p', {}, 'Upload the file a payment gateway or bank sends. Bad rows are listed and the rest still go through. If the server stops halfway, it carries on where it left off.'),
-    drop, result, h('section', {}, h('h2', {}, 'Recent files'), recent));
+  show(...page('Payment files',
+    'Upload the file a payment gateway or bank sends. Bad rows are listed and the rest still go through. If the server stops halfway, it carries on where it left off.',
+    drop, result, h('section', { class: 'panel' }, h('h2', {}, 'Recent files'), recent)));
 }
 
 // ---------- navigation ----------
@@ -395,16 +504,17 @@ const PAGES = {
 async function route() {
   if (!user) { showSignIn(); return; }
   const allowed = Object.keys(PAGES).filter(p => can(...PAGES[p].roles));
-  const page = allowed.includes(location.hash.slice(1)) ? location.hash.slice(1) : allowed[0];
+  const current = allowed.includes(location.hash.slice(1)) ? location.hash.slice(1) : allowed[0];
   document.getElementById('bar').hidden = false;
   document.getElementById('who').textContent = `${user.username} (${ROLE_NAME[user.role]})`;
   document.getElementById('nav').replaceChildren(...allowed.map(p =>
-    h('a', { href: '#' + p, 'aria-current': p === page && 'page' }, PAGES[p].name)));
+    h('a', { href: '#' + p, 'aria-current': p === current && 'page' }, PAGES[p].name)));
   const mine = ++visit;
+  dialog.close();
   const isCurrent = () => mine === visit;
   const show = (...content) => { if (isCurrent()) view.replaceChildren(...content); };
-  show(h('p', { class: 'muted' }, 'Loading…'));
-  try { await PAGES[page].render(show, isCurrent); } catch (e) { show(problem(e)); }
+  show(...page(PAGES[current].name, 'Loading…'));
+  try { await PAGES[current].render(show, isCurrent); } catch (e) { show(...page(PAGES[current].name, 'This page couldn’t be loaded.', problem(e))); }
 }
 
 document.getElementById('signout').addEventListener('click', () => signOut());

@@ -8,7 +8,6 @@ import com.sentrilend.entity.LoanInstallment;
 import com.sentrilend.entity.PortfolioSnapshot;
 import com.sentrilend.entity.User;
 import com.sentrilend.enums.LoanType;
-import com.sentrilend.enums.RiskTier;
 import com.sentrilend.enums.Role;
 import com.sentrilend.repository.BorrowerRepository;
 import com.sentrilend.repository.LoanInstallmentRepository;
@@ -26,6 +25,7 @@ import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -33,6 +33,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDate;
+import java.util.Arrays;
 import java.util.List;
 
 /**
@@ -60,7 +61,7 @@ public class DemoDataSeeder implements ApplicationRunner {
             "Vivaan Joshi", "Meera Pillai", "Arjun Chawla", "Sara Fernandes", "Dev Malhotra", "Tara Menon",
             "Nikhil Desai", "Pooja Iyer", "Yash Agarwal", "Ritika Sen", "Karan Bhatia", "Neha Reddy",
             "Aditya Ghosh", "Simran Kaur", "Manav Shah", "Leela Thomas", "Omkar Patil", "Zoya Khan"};
-    // How many of the latest instalments each borrower has missed.
+    // How many of the latest installments each borrower has missed.
     private static final int[] MISSED = {0, 0, 1, 0, 0, 4, 0, 0, 2, 0, 0, 0, 3, 0, 0, 1, 0, 0, 0, 2, 0, 0, 5, 0};
 
     private static final int HISTORY_DAYS = 29;
@@ -91,7 +92,7 @@ public class DemoDataSeeder implements ApplicationRunner {
             // Not on the first run: nothing is scored yet, so the loans meant
             // to be behind still look healthy.
             if (!firstRun) {
-                keepHealthyLoansPaid(today);
+                keepDemoLoansPaid();
             }
             scoringScheduler.runNightlyScoring();
             snapshotScheduler.takePortfolioSnapshot();
@@ -143,13 +144,27 @@ public class DemoDataSeeder implements ApplicationRunner {
         seedHistory(today);
     }
 
-    /** Without this every demo loan would slowly default, since nobody is really paying. */
-    private void keepHealthyLoansPaid(LocalDate today) {
-        for (Loan loan : loanRepository.findByRiskTier(RiskTier.STANDARD)) {
-            installmentRepository.findPendingInstallments(loan.getId()).stream()
-                    .filter(inst -> inst.getDueDate().isBefore(today))
-                    .forEach(inst -> pay(inst, 0, today));
-        }
+    /**
+     * Nobody is really paying these loans, so without this every one would slowly
+     * default. Each borrower stays exactly as far behind as {@link #MISSED} says.
+     * Runs before the nightly scoring, and at startup if the app slept through it.
+     */
+    @Scheduled(cron = "0 30 0 * * *")
+    public void keepDemoLoansPaid() {
+        LocalDate today = LocalDate.now();
+        new TransactionTemplate(transactionManager).executeWithoutResult(s -> {
+            for (Loan loan : loanRepository.findAllActiveLoans()) {
+                int borrower = Arrays.asList(NAMES).indexOf(loan.getBorrower().getFullName());
+                int missed = borrower < 0 ? 0 : MISSED[borrower];
+                List<LoanInstallment> unpaid = installmentRepository.findPendingInstallments(loan.getId()).stream()
+                        .filter(inst -> inst.getDueDate().isBefore(today)).toList();
+                for (int n = 0; n < unpaid.size() - missed; n++) {
+                    // Those behind also pay late, or their scores would slowly recover.
+                    boolean late = missed > 1 || missed == 1 && unpaid.get(n).getInstallmentNumber() % 2 == 0;
+                    pay(unpaid.get(n), late ? 6 : 0, today);
+                }
+            }
+        });
     }
 
     private void pay(LoanInstallment installment, int daysLate, LocalDate today) {

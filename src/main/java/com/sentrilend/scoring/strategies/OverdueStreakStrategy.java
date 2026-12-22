@@ -20,7 +20,7 @@ public class OverdueStreakStrategy implements ScoringStrategy {
 
         // Find consecutive overdue installments from the most recent
         List<LoanInstallment> sorted = installments.stream()
-                .filter(i -> !i.getDueDate().isAfter(today))
+                .filter(i -> i.getDueDate().isBefore(today))
                 .sorted(Comparator.comparing(LoanInstallment::getInstallmentNumber).reversed())
                 .toList();
 
