@@ -8,7 +8,9 @@ import lombok.*;
 @Entity
 @Table(name = "settlement_batch_rows",
         uniqueConstraints = @UniqueConstraint(columnNames = {"batch_id", "row_number"}))
-@Data
+@Getter
+@Setter
+@ToString
 @Builder
 @NoArgsConstructor
 @AllArgsConstructor
@@ -31,6 +33,11 @@ public class SettlementBatchRow {
     @Column(nullable = false)
     @Builder.Default
     private SettlementRowStatus status = SettlementRowStatus.PENDING;
+
+    // Tries that ended in a temporary database error; see V6.
+    @Column(nullable = false)
+    @Builder.Default
+    private Integer attempts = 0;
 
     @Column(name = "error_message", length = 1000)
     private String errorMessage;

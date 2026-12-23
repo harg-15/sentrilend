@@ -53,7 +53,7 @@ class LoanServiceTest {
         request.setBorrowerId(1L);
         request.setLoanType(LoanType.PERSONAL_LOAN);
         request.setPrincipal(BigDecimal.valueOf(120000));
-        request.setInterestRate(12.0);
+        request.setInterestRate(BigDecimal.valueOf(12.0));
         request.setTenureMonths(12);
         request.setDisbursementDate(LocalDate.of(2026, 1, 1));
 
@@ -86,7 +86,7 @@ class LoanServiceTest {
         request.setBorrowerId(1L);
         request.setLoanType(LoanType.PERSONAL_LOAN);
         request.setPrincipal(BigDecimal.valueOf(12000));
-        request.setInterestRate(0.01); // effectively negligible, validated >= 0.01 by DTO constraint
+        request.setInterestRate(BigDecimal.valueOf(0.01)); // effectively negligible, validated >= 0.01 by DTO constraint
         request.setTenureMonths(12);
         request.setDisbursementDate(LocalDate.of(2026, 1, 1));
 
@@ -108,7 +108,7 @@ class LoanServiceTest {
         request.setBorrowerId(99L);
         request.setLoanType(LoanType.HOME_LOAN);
         request.setPrincipal(BigDecimal.valueOf(500000));
-        request.setInterestRate(8.5);
+        request.setInterestRate(BigDecimal.valueOf(8.5));
         request.setTenureMonths(24);
         request.setDisbursementDate(LocalDate.now());
 
@@ -127,7 +127,7 @@ class LoanServiceTest {
         request.setBorrowerId(1L);
         request.setLoanType(LoanType.VEHICLE_LOAN);
         request.setPrincipal(BigDecimal.valueOf(300000));
-        request.setInterestRate(9.0);
+        request.setInterestRate(BigDecimal.valueOf(9.0));
         request.setTenureMonths(36);
         request.setDisbursementDate(LocalDate.now());
         request.setAssignedOfficerId(42L);
@@ -151,7 +151,7 @@ class LoanServiceTest {
                 .borrower(borrower)
                 .loanType(LoanType.HOME_LOAN)
                 .principal(BigDecimal.valueOf(1000000))
-                .interestRate(7.5)
+                .interestRate(BigDecimal.valueOf(7.5))
                 .tenureMonths(240)
                 .disbursementDate(LocalDate.now())
                 .build();
@@ -184,5 +184,32 @@ class LoanServiceTest {
 
         assertThatThrownBy(() -> loanService.getLoanInstallments(8L))
                 .isInstanceOf(ResourceNotFoundException.class);
+    }
+
+    @Test
+    void createLoan_emiMatchesTheKnownAnswer() {
+        when(borrowerRepository.findById(1L)).thenReturn(Optional.of(borrower));
+        LoanRequest request = new LoanRequest();
+        request.setBorrowerId(1L);
+        request.setLoanType(LoanType.PERSONAL_LOAN);
+        request.setPrincipal(BigDecimal.valueOf(100000));
+        request.setInterestRate(BigDecimal.valueOf(12));
+        request.setTenureMonths(12);
+        request.setDisbursementDate(LocalDate.of(2026, 1, 1));
+
+        assertThat(loanService.createLoan(request).getEmiAmount()).isEqualByComparingTo("8884.88");
+
+        ArgumentCaptor<List<LoanInstallment>> captor = ArgumentCaptor.forClass(List.class);
+        verify(installmentRepository).saveAll(captor.capture());
+        assertThat(captor.getValue().get(11).getTotalAmount()).isEqualByComparingTo("8884.85");
+    }
+
+    @Test
+    void loansAndInstallmentsPointAtEachOther_butHashCodeAndToStringStillWork() {
+        Loan loan = Loan.builder().id(1L).borrower(borrower).build();
+        loan.setInstallments(List.of(LoanInstallment.builder().id(2L).loan(loan).build()));
+
+        assertThat(loan.hashCode()).isEqualTo(loan.hashCode());
+        assertThat(loan.toString()).contains("id=1");
     }
 }

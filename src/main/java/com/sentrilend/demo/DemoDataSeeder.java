@@ -24,8 +24,8 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
-import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -111,7 +111,7 @@ public class DemoDataSeeder implements ApplicationRunner {
                     .panNumber("DEMO%06d".formatted(i + 1))
                     .address("Demo address " + (i + 1))
                     .dateOfBirth(LocalDate.of(1980 + i % 18, 1 + i % 12, 1 + i))
-                    .annualIncome(480_000.0 + i * 55_000)
+                    .annualIncome(BigDecimal.valueOf(480_000 + i * 55_000))
                     .employmentType(i % 3 == 0 ? "SELF_EMPLOYED" : "SALARIED")
                     .build());
 
@@ -125,9 +125,9 @@ public class DemoDataSeeder implements ApplicationRunner {
                 case PERSONAL_LOAN -> 180_000L + i * 12_000L;
             }));
             request.setInterestRate(switch (type) {
-                case HOME_LOAN -> 8.6;
-                case VEHICLE_LOAN -> 9.75;
-                case PERSONAL_LOAN -> 13.5;
+                case HOME_LOAN -> new BigDecimal("8.6");
+                case VEHICLE_LOAN -> new BigDecimal("9.75");
+                case PERSONAL_LOAN -> new BigDecimal("13.5");
             });
             request.setTenureMonths(type == LoanType.HOME_LOAN ? 60 : 36);
             request.setDisbursementDate(today.minusMonths(7 + i % 5).minusDays(i % 20));

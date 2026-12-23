@@ -14,7 +14,8 @@ import lombok.extern.slf4j.Slf4j;
 import net.javacrumbs.shedlock.spring.annotation.SchedulerLock;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.LocalDate;
 import java.util.List;
@@ -26,65 +27,61 @@ public class ScoringScheduler {
 
     private final LoanRepository loanRepository;
     private final LoanInstallmentRepository installmentRepository;
-    private final RepaymentRepository repaymentRepository;
     private final RiskAlertRepository riskAlertRepository;
     private final ScoringEngine scoringEngine;
+    private final PlatformTransactionManager transactionManager;
 
+    /**
+     * Deliberately not one big transaction. Marking overdue installments is a
+     * single short UPDATE, so payments never wait for the scoring, and each
+     * loan is scored in its own transaction, so one failure undoes only that
+     * loan and not the whole night's work.
+     */
     @Scheduled(cron = "0 0 1 * * *")
     @SchedulerLock(name = "scoringJob", lockAtMostFor = "PT10M", lockAtLeastFor = "PT30S")
-    @Transactional
     public void runNightlyScoring() {
-        log.info("Starting nightly scoring job");
+        int overdue = installmentRepository.markOverdue(LocalDate.now());
+        List<Long> loanIds = loanRepository.findActiveIds();
+        log.info("Nightly scoring: {} installments newly overdue, {} loans to score", overdue, loanIds.size());
 
-        // Mark overdue installments
-        List<LoanInstallment> overdueInstallments = installmentRepository.findOverdueInstallments(LocalDate.now());
-        for (LoanInstallment inst : overdueInstallments) {
-            if (inst.getStatus() == InstallmentStatus.PENDING) {
-                inst.setStatus(InstallmentStatus.OVERDUE);
-                installmentRepository.save(inst);
-            }
-        }
-
-        // Score all active loans
-        List<Loan> activeLoans = loanRepository.findAllActiveLoans();
-        for (Loan loan : activeLoans) {
+        TransactionTemplate perLoan = new TransactionTemplate(transactionManager);
+        int failed = 0;
+        for (Long loanId : loanIds) {
             try {
-                List<LoanInstallment> installments = installmentRepository.findByLoanIdOrderByInstallmentNumber(loan.getId());
-                List<Repayment> repayments = repaymentRepository.findRepaymentHistoryByLoan(loan.getId());
-
-                int newScore = scoringEngine.computeHealthScore(loan, installments, repayments);
-                RiskTier newTier = scoringEngine.classifyRiskTier(newScore);
-
-                RiskTier previousTier = loan.getRiskTier();
-
-                loan.setHealthScore(newScore);
-                loan.setRiskTier(newTier);
-
-                // Check if all installments paid — close loan
-                boolean allPaid = installments.stream().allMatch(i -> i.getStatus() == InstallmentStatus.PAID);
-                if (allPaid) {
-                    loan.setStatus(LoanStatus.CLOSED);
-                }
-
-                loanRepository.save(loan);
-
-                // Generate alert on tier degradation
-                if (previousTier != newTier && isDegrade(previousTier, newTier)) {
-                    RiskAlert alert = RiskAlert.builder()
-                            .loan(loan)
-                            .previousTier(previousTier)
-                            .newTier(newTier)
-                            .assignedOfficer(loan.getAssignedOfficer())
-                            .build();
-                    riskAlertRepository.save(alert);
-                    log.info("Alert created for loan {}: {} -> {}", loan.getId(), previousTier, newTier);
-                }
-
+                perLoan.executeWithoutResult(status -> score(loanId));
             } catch (Exception e) {
-                log.error("Error scoring loan {}: {}", loan.getId(), e.getMessage());
+                failed++;
+                log.error("Could not score loan {}", loanId, e);
             }
         }
-        log.info("Nightly scoring job complete. Processed {} loans", activeLoans.size());
+        log.info("Nightly scoring complete: {} scored, {} failed", loanIds.size() - failed, failed);
+    }
+
+    private void score(Long loanId) {
+        Loan loan = loanRepository.findById(loanId).orElseThrow();
+        List<LoanInstallment> installments = installmentRepository.findWithRepayments(loanId);
+        List<Repayment> repayments = installments.stream().flatMap(i -> i.getRepayments().stream()).toList();
+
+        int newScore = scoringEngine.computeHealthScore(loan, installments, repayments);
+        RiskTier newTier = scoringEngine.classifyRiskTier(newScore);
+        RiskTier previousTier = loan.getRiskTier();
+
+        // The loan is managed by this transaction, so changes are saved at commit.
+        loan.setHealthScore(newScore);
+        loan.setRiskTier(newTier);
+        if (installments.stream().allMatch(i -> i.getStatus() == InstallmentStatus.PAID)) {
+            loan.setStatus(LoanStatus.CLOSED);
+        }
+
+        if (previousTier != newTier && isDegrade(previousTier, newTier)) {
+            riskAlertRepository.save(RiskAlert.builder()
+                    .loan(loan)
+                    .previousTier(previousTier)
+                    .newTier(newTier)
+                    .assignedOfficer(loan.getAssignedOfficer())
+                    .build());
+            log.info("Alert created for loan {}: {} -> {}", loanId, previousTier, newTier);
+        }
     }
 
     private boolean isDegrade(RiskTier prev, RiskTier next) {

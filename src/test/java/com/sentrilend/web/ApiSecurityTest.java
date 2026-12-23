@@ -12,7 +12,6 @@ import org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfig
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.context.WebApplicationContext;
-
 import org.testcontainers.junit.jupiter.EnabledIfDockerAvailable;
 
 import static org.hamcrest.Matchers.greaterThan;
@@ -154,5 +153,40 @@ class ApiSecurityTest extends PostgresTest {
                         .file(new MockMultipartFile("file", "a.csv", "text/csv", new byte[0]))
                         .header("Authorization", officer))
                 .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void panNumberIsMasked() throws Exception {
+        mvc.perform(get("/api/borrowers").header("Authorization", login("demo_analyst")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].panNumber").value("******0001"));
+    }
+
+    @Test
+    void listsComeInPages() throws Exception {
+        String analyst = login("demo_analyst");
+        mvc.perform(get("/api/loans?size=5&page=1").header("Authorization", analyst))
+                .andExpect(status().isOk())
+                .andExpect(header().string("X-Total-Count", "24"))
+                .andExpect(jsonPath("$.length()").value(5))
+                .andExpect(jsonPath("$[0].emiAmount", greaterThan(0.0)));
+        mvc.perform(get("/api/borrowers?size=5&page=4").header("Authorization", analyst))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(4));
+        mvc.perform(get("/api/loans?size=-3&page=-1").header("Authorization", analyst))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(1));
+    }
+
+    @Test
+    void sameReferenceSentTwiceThroughTheApi_isRecordedOnce() throws Exception {
+        String officer = login("demo_officer");
+        Long id = jdbc.queryForObject("SELECT max(id) FROM loan_installments WHERE status = 'PENDING'", Long.class);
+        String body = "{\"installmentId\":%d,\"amountPaid\":10,\"paymentDate\":\"%s\",\"externalReferenceId\":\"form-1\"}"
+                .formatted(id, java.time.LocalDate.now());
+        for (int send = 0; send < 2; send++) {
+            mvc.perform(post("/api/repayments").header("Authorization", officer)
+                    .contentType(MediaType.APPLICATION_JSON).content(body)).andExpect(status().isCreated());
+        }
+        org.assertj.core.api.Assertions.assertThat(jdbc.queryForObject(
+                "SELECT count(*) FROM repayments WHERE installment_id = ?", Long.class, id)).isEqualTo(1);
     }
 }

@@ -31,9 +31,10 @@ public class RepaymentService {
     private final PlatformTransactionManager transactionManager;
 
     /**
-     * Records a payment typed in by hand. The installment is locked first, so
-     * if the same form is sent twice at once the second one waits, sees the
-     * first payment, and is refused when nothing is left to pay.
+     * Records a payment that carries no reference. The installment is locked
+     * first, so if a full payment is sent twice at once the second one waits,
+     * sees the first, and is refused because nothing is left to pay. Two equal
+     * part-payments can't be told from a repeat; send a reference for that.
      */
     @Transactional
     public RepaymentResponse recordRepayment(RepaymentRequest request) {
@@ -74,7 +75,7 @@ public class RepaymentService {
 
         Optional<Repayment> alreadyProcessed = findExisting(request);
         if (alreadyProcessed.isPresent()) {
-            return duplicateOf(alreadyProcessed.get());
+            return duplicateOf(alreadyProcessed.get(), request);
         }
 
         try {
@@ -82,7 +83,7 @@ public class RepaymentService {
                 LoanInstallment installment = lockInstallment(request.getInstallmentId());
                 Optional<Repayment> recordedMeanwhile = findExisting(request);
                 if (recordedMeanwhile.isPresent()) {
-                    return duplicateOf(recordedMeanwhile.get());
+                    return duplicateOf(recordedMeanwhile.get(), request);
                 }
                 Repayment saved = insertRepaymentAndUpdateInstallment(request, installment);
                 onNewPayment.run();
@@ -92,7 +93,7 @@ public class RepaymentService {
             // A failed statement ends a Postgres transaction, so this lookup
             // has to happen outside the one above.
             return findExisting(request)
-                    .map(this::duplicateOf)
+                    .map(existing -> duplicateOf(existing, request))
                     .orElseThrow(() -> alreadyRecorded);
         }
     }
@@ -105,7 +106,12 @@ public class RepaymentService {
                 request.getInstallmentId(), request.getExternalReferenceId());
     }
 
-    private IdempotentResult duplicateOf(Repayment existing) {
+    /** Same reference and same amount is a repeat. A different amount is a mistake somebody has to look at. */
+    private IdempotentResult duplicateOf(Repayment existing, RepaymentRequest request) {
+        if (existing.getAmountPaid().compareTo(request.getAmountPaid()) != 0) {
+            throw new BadRequestException("Payment " + request.getExternalReferenceId() + " is already recorded with "
+                    + existing.getAmountPaid().toPlainString() + ", not " + request.getAmountPaid().toPlainString());
+        }
         return new IdempotentResult(mapToResponse(existing), true);
     }
 

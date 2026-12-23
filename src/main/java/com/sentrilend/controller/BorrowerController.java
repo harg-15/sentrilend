@@ -33,9 +33,11 @@ public class BorrowerController {
 
     @GetMapping
     @PreAuthorize("hasAnyRole('LOAN_OFFICER', 'RISK_ANALYST', 'ADMIN')")
-    @Operation(summary = "List all borrowers")
-    public ResponseEntity<List<BorrowerResponse>> getAllBorrowers() {
-        return ResponseEntity.ok(borrowerService.getAllBorrowers());
+    @Operation(summary = "List borrowers, one page at a time", description = "The X-Total-Count header says how many there are in all.")
+    public ResponseEntity<List<BorrowerResponse>> getBorrowers(
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "100") int size) {
+        return Paging.response(borrowerService.getBorrowers(Paging.byId(page, size)));
     }
 
     @GetMapping("/{id}")

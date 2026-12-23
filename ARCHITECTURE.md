@@ -61,18 +61,18 @@ Every tool and pattern introduced later in this document exists to solve exactly
 
 ### Borrower
 
-A person who has taken one or more loans. Fields: `fullName`, `email` (unique), `phone` (unique), `panNumber` (unique — a PAN is India's tax ID, used here as the unique identity anchor for a borrower), `address`, `dateOfBirth`, `annualIncome`, `employmentType`. A borrower has a list of `Loan`s.
+A person who has taken one or more loans. Fields: `fullName`, `email` (unique), `phone` (unique), `panNumber` (unique — a PAN is India's tax ID, used here as the unique identity anchor for a borrower; the API only ever returns its last four characters), `address`, `dateOfBirth`, `annualIncome`, `employmentType`. A borrower has a list of `Loan`s.
 
 ### Loan
 
 One loan taken by one borrower. Key fields:
 - `loanType`: `HOME_LOAN`, `PERSONAL_LOAN`, or `VEHICLE_LOAN`.
 - `principal`: the amount borrowed.
-- `interestRate`: annual percentage rate.
+- `interestRate`: annual percentage rate, stored as an exact decimal (`NUMERIC`), like every amount of money.
 - `tenureMonths`: how many months the loan runs for.
 - `disbursementDate`: when the money was given to the borrower — the schedule's first due date is one month after this.
-- `status`: `ACTIVE`, `CLOSED` (fully paid off), or `DEFAULTED`.
-- `riskTier`: `STANDARD` → `WATCH` → `STRESS` → `NPA`, in increasing order of risk. ("NPA" — Non-Performing Asset — is real banking terminology for a loan that has effectively stopped being repaid.)
+- `status`: `ACTIVE` or `CLOSED` (fully paid off).
+- `riskTier`: `STANDARD` → `WATCH` → `STRESS` → `NPA`, in increasing order of risk. ("NPA" — Non-Performing Asset — is real banking terminology for a loan that has effectively stopped being repaid. Here it is decided by the health score. The Reserve Bank of India's rule is different: a payment more than 90 days overdue. So don't read this tier as the regulatory label.)
 - `healthScore`: an integer 0–100, computed by the scoring engine (explained in section 4).
 - `assignedOfficer`: which loan officer is responsible for this loan.
 
@@ -174,7 +174,7 @@ SentriLend uses **stateless JWT authentication**. Understanding *why* this shape
 Client (the web page, Swagger UI or curl)
        │  HTTPS, JWT bearer token
        ▼
-CorrelationIdFilter → RateLimitFilter → JwtAuthFilter → Spring Security (@PreAuthorize) → Controllers
+CorrelationIdFilter → RateLimitFilter → JwtAuthFilter (inside Spring Security) → @PreAuthorize → Controllers
                                                                                                │
                                                                                                ▼
                                                                                            Services
@@ -187,8 +187,9 @@ CorrelationIdFilter → RateLimitFilter → JwtAuthFilter → Spring Security (@
                                          PostgreSQL
 
 Two @Scheduled cron jobs, ShedLock-protected against duplicate cross-instance runs:
-  01:00 — ScoringScheduler: mark overdue installments, recompute every active
-          loan's health score, close fully-paid loans, raise alerts on tier degrade
+  01:00 — ScoringScheduler: mark overdue installments with one UPDATE, then for each
+          active loan, in its own transaction: recompute the health score, close it if
+          fully paid, raise an alert on tier degrade
   01:30 — PortfolioSnapshotScheduler: aggregate the day's portfolio snapshot
 ```
 
@@ -205,6 +206,7 @@ Upload ──► save the batch and every row as PENDING ──► 202 Accepted,
            take 500 PENDING rows ──► row threads (15) ──► each row, in ONE transaction:
                      ▲                                      lock the installment
                      │                                      already recorded? → DUPLICATE
+                     │                                        (other amount? → FAILED)
               renew the lease                               insert payment, update installment
                      │                                      mark the row PROCESSED
                      └───────────── until none are left ──► save totals, release the batch
@@ -216,7 +218,8 @@ Every 15 s, on every instance: unfinished batches whose lease has run out are cl
 
 - **Saving rows before processing them** means an upload that was accepted can't be forgotten. The rows still PENDING are exactly the work that is left.
 - **Marking the row in the payment's own transaction** means there is no moment where a payment exists but its row still says PENDING, or the other way round. After a crash the counts are exact.
-- **The lease** answers "is anyone still working on this?" without asking the worker, which may be dead. A live worker keeps renewing it; a dead one can't. If a worker was only slow and another took over, both may try the same row, and the payment is still recorded once because of the two checks below.
+- **The lease** answers "is anyone still working on this?" without asking the worker, which may be dead. A live worker keeps renewing it; a dead one can't. If a worker was only slow and another took over, both may try the same row, and the payment is still recorded once because of the two checks below. The times come from the database's clock, because the clocks of two servers can differ.
+- **A limit of five tries** applies to a row that keeps hitting a temporary database error, such as a lock timeout. After that it is marked FAILED, so one bad row can't keep its batch unfinished for ever. If the whole database is down, the count can't be saved either, so an outage doesn't use up the tries.
 - **A fixed number of row threads**, fewer than the database connection pool has connections, keeps a large file from starving the rest of the app.
 - **Locking the installment row** (`SELECT ... FOR UPDATE`) makes two part-payments for one installment add up. Without it, each could read the total before the other committed, and a fully paid installment would stay "partially paid".
 - **The database unique constraint** is the final guarantee. Even if the code above it had a bug, Postgres would refuse to store the same payment reference twice for one installment.
@@ -281,7 +284,7 @@ Covered in depth in section 5. Industry reason in one line: rolling your own aut
 
 **Why the industry uses it.** Three distinct, common uses: (1) caching data that's expensive to compute or query but doesn't need to be perfectly fresh, (2) rate limiting — counting requests within a time window fast enough to check on every single request, and (3) distributed locking — coordinating "only one of my many server instances should do this right now" across a fleet of machines that don't share memory.
 
-**Role here.** The first two. It caches the portfolio snapshot, which is read often and written once a day, and it rate-limits logins, payments and file uploads across all instances. The app needs Redis to start, but keeps working if it goes down later: snapshots are read from Postgres and rate limiting pauses. It used to hold a lock for duplicate payments as well; see section 10 for why that was removed.
+**Role here.** The first two. It caches the portfolio snapshot, which is read often and written once a day, and it rate-limits logins, payments and file uploads across all instances. The app starts and works without Redis: snapshots are read from Postgres, a few seconds slower, and rate limiting pauses. It used to hold a lock for duplicate payments as well; see section 10 for why that was removed.
 
 ### ShedLock
 
@@ -297,7 +300,7 @@ Covered in depth in section 5. Industry reason in one line: rolling your own aut
 
 **Why the industry uses it.** This is the direct fix for Problem E in section 2 (cascading failure). Without it, one slow external dependency can take down an entire application that has nothing structurally wrong with its own code.
 
-**Role here.** Wraps the payment-gateway verification call. WireMock tests simulate a failing gateway and check that calls are retried and that the circuit breaker opens. There is no real gateway behind it.
+**Role here.** Wraps the payment-gateway verification call. Each call has a 1 s limit to connect and 2 s to answer, because a circuit breaker can only count a call that ends. WireMock tests simulate a failing gateway and a silent one, and check that calls are retried and that the circuit breaker opens. There is no real gateway behind it.
 
 ### Spring Actuator + Micrometer, Prometheus
 
@@ -324,7 +327,7 @@ Each of these tools exists to answer a different question about correctness, and
 
 **Why this distinction matters here.** Something that must apply to *every single request*, including ones that get rejected before ever reaching a controller (like an unauthenticated request or a rate-limited one), belongs in a Filter — which is why the JWT check, correlation IDs and rate limiting are filters. Something that needs to know the outcome of a specific controller call — like an audit log that records what action actually happened and whether it succeeded — fits better as an interceptor, because it can hook `afterCompletion`, after the controller has run and the response status is known.
 
-**Role here.** `JwtAuthFilter` authenticates every request. `CorrelationIdFilter` generates a unique ID for each request and attaches it to the logging context (MDC), so every log line produced while handling that request on the request's thread can be tied back to the one request that caused it. `RateLimitFilter` rejects requests over the configured rate before they reach a controller. `AuditLoggingInterceptor` records who did what, on every mutating endpoint — a real compliance expectation for a system handling loan and repayment data.
+**Role here.** `JwtAuthFilter` authenticates every request. `CorrelationIdFilter` generates a unique ID for each request and attaches it to the logging context (MDC), so every log line produced while handling that request on the request's thread can be tied back to the one request that caused it. `RateLimitFilter` rejects requests over the configured rate. It has an explicit order that puts it before the security filters; without one it would run last, and requests with no valid login would never be counted. Each limit is shared by all callers of a route: it protects the server, and is not a fair share per user. `AuditLoggingInterceptor` records who did what, on every mutating endpoint — a real compliance expectation for a system handling loan and repayment data.
 
 ---
 
@@ -359,6 +362,14 @@ This is also why every performance claim in this project comes from a benchmark 
 ## 10. Design decisions and trade-offs
 
 **Postgres alone prevents duplicate payments.** Each payment locks its installment row, checks whether the reference is already recorded, and a `UNIQUE` constraint backs that up. There used to be a Redis lock in front as a speed-up. It was removed because it added work to every payment, and when Redis was slow or down it delayed or failed payments that the database could have handled on its own.
+
+**The nightly job must not overwrite a payment.** The first version read every PENDING installment, set it to OVERDUE in Java and saved it, all in one long transaction. If a payment was being saved at that moment, the job read PENDING, waited for the payment's lock, and then wrote OVERDUE over the new PAID: a lost update. The money was recorded, but the installment looked unpaid and the loan's score dropped. Now the check and the change are one statement, `UPDATE ... SET status = 'OVERDUE' WHERE status = 'PENDING' AND due_date < today`. When Postgres has waited for a lock, it checks the `WHERE` again on the newest version of the row, so a row that has just been paid is skipped. A test holds a payment open while the job runs, to prove it. Each loan is then scored in its own transaction: a payment never waits for the whole job, and one failing loan doesn't undo the others.
+
+**A repeated reference with a different amount is an error, not a duplicate.** The same reference and amount is a harmless repeat. The same reference with another amount means someone made a mistake, so the row is marked FAILED with both amounts instead of being skipped silently.
+
+**Lists are paged, and read in a fixed number of queries.** Showing 24 loans used to take 50 queries, because each loan loaded its borrower and its whole schedule separately. Now the page, its borrowers and its monthly installments take 2. A request returns at most 200 rows, and `X-Total-Count` says how many there are.
+
+**What is left out on purpose.** Login tokens last 24 hours and there is no refresh token, though a disabled user's token stops working at once. The payment gateway check isn't part of recording a payment, because there is no real gateway to ask.
 
 **Database-level guarantees are tested against the real database, not H2.** H2's in-memory engine does not serialize two concurrent transactions against the same not-yet-committed unique-index entry the way Postgres does — a test proving a `UNIQUE` constraint holds under concurrency can pass on H2 and still be meaningless, because H2 simply isn't strict enough to catch the bug the test is supposed to catch. Any test whose entire point is a database-level guarantee (a constraint, a lock, an isolation-level behavior) runs against Testcontainers-Postgres instead.
 

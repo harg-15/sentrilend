@@ -2,6 +2,8 @@ package com.sentrilend.dto.response;
 
 import lombok.Builder;
 import lombok.Data;
+
+import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 
@@ -16,6 +18,6 @@ public class BorrowerResponse {
     private LocalDate dateOfBirth;
     private String address;
     private String employmentType;
-    private Double annualIncome;
+    private BigDecimal annualIncome;
     private LocalDateTime createdAt;
 }

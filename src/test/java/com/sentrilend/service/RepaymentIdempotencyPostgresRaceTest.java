@@ -126,7 +126,7 @@ class RepaymentIdempotencyPostgresRaceTest {
                 .panNumber("PGRACE0001")
                 .address("Test Address")
                 .dateOfBirth(LocalDate.of(1990, 1, 1))
-                .annualIncome(500000.0)
+                .annualIncome(BigDecimal.valueOf(500000.0))
                 .employmentType("SALARIED")
                 .build();
         borrowerRepository.save(borrower);
@@ -135,7 +135,7 @@ class RepaymentIdempotencyPostgresRaceTest {
                 .borrower(borrower)
                 .loanType(LoanType.PERSONAL_LOAN)
                 .principal(BigDecimal.valueOf(10000))
-                .interestRate(10.0)
+                .interestRate(BigDecimal.valueOf(10.0))
                 .tenureMonths(1)
                 .disbursementDate(LocalDate.now().minusMonths(1))
                 .status(LoanStatus.ACTIVE)

@@ -54,11 +54,15 @@ flowchart LR
 | Upload the same file twice? | Every payment recognised, none recorded again |
 | Same payment sent twice at the same moment? | Recorded once |
 | Ten part-payments for one installment at once? | They add up, and it is marked paid |
+| A payment arrives while the nightly job is marking overdue installments? | It stays paid |
+| One loan can't be scored? | The nightly job still scores all the others |
+| The payment gateway accepts a call and never answers? | Given up on after 2 seconds per try |
+| Start the app while Redis is down? | It starts and works; rate limits return when Redis does |
 | How much faster is processing rows in parallel? | About 7 times: 753 to 5,403 records per second (5,000 rows, 15 threads, local PostgreSQL) |
 
 The benchmark is `SettlementIngestionThroughputBenchmark`. Numbers depend on the machine and database, so compare the ratio, not the raw speed.
 
-94 automated tests run on every push. The ones about locking, crashes and permissions use a real PostgreSQL through Testcontainers, not an in-memory database.
+106 automated tests run on every push. The ones about locking, crashes and permissions use a real PostgreSQL through Testcontainers, not an in-memory database.
 
 ## Tech
 

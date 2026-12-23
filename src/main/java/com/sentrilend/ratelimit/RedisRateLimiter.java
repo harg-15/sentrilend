@@ -53,10 +53,12 @@ public class RedisRateLimiter {
     }
 
     private boolean tryAcquireFromRedis(String key, long permitsPerSecond) {
-        RRateLimiter limiter = redissonClient.getRateLimiter(KEY_PREFIX + key);
+        RRateLimiter limiter = redissonClient.getRateLimiter(KEY_PREFIX + key + ":" + permitsPerSecond);
         // Idempotent: only actually sets the rate the first time any
         // instance calls it for this key (Redis holds the configured rate
-        // already after that) — safe to call on every request.
+        // already after that) — safe to call on every request. The rate is
+        // part of the key, so changing it in the code starts a new limiter
+        // instead of silently keeping the old rate.
         limiter.trySetRate(RateType.OVERALL, permitsPerSecond, Duration.ofSeconds(1));
         return limiter.tryAcquire(1);
     }

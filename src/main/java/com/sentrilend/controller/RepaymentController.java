@@ -26,9 +26,13 @@ public class RepaymentController {
 
     @PostMapping
     @PreAuthorize("hasAnyRole('LOAN_OFFICER', 'ADMIN')")
-    @Operation(summary = "Record a repayment against an installment")
+    @Operation(summary = "Record a repayment against an installment",
+            description = "Send an externalReferenceId to make retries safe: the same reference is recorded only once.")
     public ResponseEntity<RepaymentResponse> recordRepayment(@Valid @RequestBody RepaymentRequest request) {
-        return ResponseEntity.status(HttpStatus.CREATED).body(repaymentService.recordRepayment(request));
+        RepaymentResponse recorded = request.getExternalReferenceId() == null
+                ? repaymentService.recordRepayment(request)
+                : repaymentService.recordRepaymentIdempotent(request);
+        return ResponseEntity.status(HttpStatus.CREATED).body(recorded);
     }
 
     @GetMapping("/loan/{loanId}")

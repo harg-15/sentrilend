@@ -1,6 +1,7 @@
 package com.sentrilend.ingestion;
 
 import com.sentrilend.PostgresTest;
+import com.sentrilend.dto.request.RepaymentRequest;
 import com.sentrilend.dto.response.SettlementBatchResponse;
 import com.sentrilend.entity.LoanInstallment;
 import com.sentrilend.enums.InstallmentStatus;
@@ -8,13 +9,14 @@ import com.sentrilend.enums.SettlementBatchStatus;
 import com.sentrilend.repository.LoanInstallmentRepository;
 import com.sentrilend.repository.RepaymentRepository;
 import com.sentrilend.repository.SettlementBatchRepository;
+import com.sentrilend.service.RepaymentService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.TransientDataAccessResourceException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
-import com.sentrilend.service.RepaymentService;
+import org.testcontainers.junit.jupiter.EnabledIfDockerAvailable;
 
 import java.io.ByteArrayInputStream;
 import java.math.BigDecimal;
@@ -28,8 +30,6 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
-
-import org.testcontainers.junit.jupiter.EnabledIfDockerAvailable;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
@@ -143,9 +143,8 @@ class SettlementCrashRecoveryTest extends PostgresTest {
         Long id = jdbc.queryForObject("""
                 INSERT INTO settlement_batches (source_file_name, total_records) VALUES ('race.csv', 0) RETURNING id""",
                 Long.class);
-        LocalDateTime now = LocalDateTime.now();
         int wins = IntStream.range(0, 8)
-                .mapToObj(n -> CompletableFuture.supplyAsync(() -> batches.claim(id, "worker-" + n, now, now.plusMinutes(1))))
+                .mapToObj(n -> CompletableFuture.supplyAsync(() -> batches.claim(id, "worker-" + n, 60)))
                 .toList().stream().mapToInt(CompletableFuture::join).sum();
         jdbc.update("DELETE FROM settlement_batches WHERE id = ?", id);
 
@@ -164,5 +163,57 @@ class SettlementCrashRecoveryTest extends PostgresTest {
 
         assertThat(repayments.sumAmountPaidByInstallment(target.getId())).isEqualByComparingTo(target.getTotalAmount());
         assertThat(installments.findById(target.getId()).orElseThrow().getStatus()).isEqualTo(InstallmentStatus.PAID);
+    }
+
+    @Test
+    void rowThatNeverSucceeds_isGivenUpAfterFiveTries_soTheBatchCanFinish() {
+        doAnswer(inv -> {
+            RepaymentRequest request = inv.getArgument(0);
+            if (request.getInstallmentId().equals(unpaid.get(0).getId())) {
+                throw new TransientDataAccessResourceException("simulated: always fails for this row");
+            }
+            return inv.callRealMethod();
+        }).when(repaymentService).recordRepaymentIdempotent(any(), any());
+
+        Long id = submit(fullPayments(3)).getId();
+        for (int tries = 1; tries < 5; tries++) {
+            int soFar = tries;
+            await().until(() -> jdbc.queryForObject(
+                    "SELECT max(attempts) FROM settlement_batch_rows WHERE batch_id = ?", Integer.class, id) == soFar);
+            assertThat(service.getBatch(id).getStatus()).isEqualTo(SettlementBatchStatus.PROCESSING);
+            // Let the lease run out, then try until the previous run has let go of the batch.
+            jdbc.update("UPDATE settlement_batches SET lease_until = '2000-01-01' WHERE id = ?", id);
+            await().until(() -> {
+                recovery.resumeUnfinishedBatches();
+                return jdbc.queryForObject("SELECT max(attempts) FROM settlement_batch_rows WHERE batch_id = ?",
+                        Integer.class, id) > soFar;
+            });
+        }
+        // The fifth run gave the row up; one more finds nothing left to do and closes the batch.
+        jdbc.update("UPDATE settlement_batches SET lease_until = '2000-01-01' WHERE id = ?", id);
+        await().until(() -> {
+            recovery.resumeUnfinishedBatches();
+            return batches.findById(id).orElseThrow().getCompletedAt() != null;
+        });
+
+        SettlementBatchResponse done = service.getBatch(id);
+        assertThat(done.getStatus()).isEqualTo(SettlementBatchStatus.COMPLETED_WITH_ERRORS);
+        assertThat(done.getProcessedCount()).isEqualTo(2);
+        assertThat(done.getFailedCount()).isEqualTo(1);
+        assertThat(service.getFailures(id).get(0).errorMessage()).contains("after 5 tries");
+    }
+
+    @Test
+    void sameReferenceWithAnotherAmount_isReportedAndNotCountedAsARepeat() {
+        LoanInstallment target = unpaid.get(0);
+        awaitFinished(submit(line("same", target, new BigDecimal("100.00"))).getId());
+
+        SettlementBatchResponse second = awaitFinished(submit(line("same", target, new BigDecimal("250.00"))).getId());
+
+        assertThat(second.getDuplicateCount()).isZero();
+        assertThat(second.getFailedCount()).isEqualTo(1);
+        assertThat(service.getFailures(second.getId()).get(0).errorMessage())
+                .contains("already recorded with 100.00, not 250.00");
+        assertThat(repayments.sumAmountPaidByInstallment(target.getId())).isEqualByComparingTo("100.00");
     }
 }

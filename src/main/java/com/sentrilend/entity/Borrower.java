@@ -3,13 +3,16 @@ package com.sentrilend.entity;
 import jakarta.persistence.*;
 import lombok.*;
 
+import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
 
 @Entity
 @Table(name = "borrowers")
-@Data
+@Getter
+@Setter
+@ToString
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder
@@ -37,8 +40,8 @@ public class Borrower {
     @Column(nullable = false)
     private LocalDate dateOfBirth;
 
-    @Column(nullable = false)
-    private Double annualIncome;
+    @Column(nullable = false, precision = 15, scale = 2)
+    private BigDecimal annualIncome;
 
     @Column(nullable = false)
     private String employmentType;

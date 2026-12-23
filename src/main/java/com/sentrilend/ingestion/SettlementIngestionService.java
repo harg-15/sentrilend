@@ -11,8 +11,8 @@ import com.sentrilend.exception.BadRequestException;
 import com.sentrilend.exception.ResourceNotFoundException;
 import com.sentrilend.repository.SettlementBatchRepository;
 import com.sentrilend.repository.SettlementBatchRowRepository;
-import com.sentrilend.service.RepaymentService;
 import com.sentrilend.service.RepaymentService.IdempotentResult;
+import com.sentrilend.service.RepaymentService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataAccessResourceFailureException;
@@ -29,7 +29,6 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
-import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
@@ -59,6 +58,8 @@ import java.util.concurrent.ExecutorService;
 @Slf4j
 public class SettlementIngestionService {
 
+    private static final int MAX_ATTEMPTS = 5;
+
     private final SettlementBatchRepository batchRepository;
     private final SettlementBatchRowRepository rowRepository;
     private final RepaymentService repaymentService;
@@ -69,7 +70,7 @@ public class SettlementIngestionService {
     private final TransactionTemplate transactionTemplate;
     private final Set<Long> queued = ConcurrentHashMap.newKeySet();
     private final int maxRows;
-    private final Duration lease;
+    private final long leaseSeconds;
 
     public SettlementIngestionService(SettlementBatchRepository batchRepository,
                                       SettlementBatchRowRepository rowRepository,
@@ -90,7 +91,7 @@ public class SettlementIngestionService {
         this.jdbcTemplate = jdbcTemplate;
         this.transactionTemplate = new TransactionTemplate(transactionManager);
         this.maxRows = maxRows;
-        this.lease = Duration.ofSeconds(leaseSeconds);
+        this.leaseSeconds = leaseSeconds;
     }
 
     /** Saves the file's rows and starts processing in the background. */
@@ -143,8 +144,7 @@ public class SettlementIngestionService {
     /** Processes a batch's PENDING rows, unless another worker already owns it. */
     void processBatch(Long batchId) {
         String owner = UUID.randomUUID().toString();
-        LocalDateTime now = LocalDateTime.now();
-        if (batchRepository.claim(batchId, owner, now, now.plus(lease)) == 0) {
+        if (batchRepository.claim(batchId, owner, leaseSeconds) == 0) {
             return;
         }
 
@@ -155,7 +155,7 @@ public class SettlementIngestionService {
                     .map(row -> CompletableFuture.runAsync(() -> processRow(row), rowExecutor))
                     .toArray(CompletableFuture[]::new)).join();
 
-            if (batchRepository.renewLease(batchId, owner, LocalDateTime.now().plus(lease)) == 0) {
+            if (batchRepository.renewLease(batchId, owner, leaseSeconds) == 0) {
                 log.warn("Settlement batch {} was taken over by another worker", batchId);
                 return;
             }
@@ -188,7 +188,10 @@ public class SettlementIngestionService {
         } catch (TransientDataAccessException | DataAccessResourceFailureException
                  | CannotCreateTransactionException e) {
             // The database is struggling, which isn't the row's fault. Leave
-            // it PENDING and stop, so it is retried rather than marked FAILED.
+            // it PENDING and stop, so it is retried. Only a row that keeps
+            // failing this way is given up, or its batch would never finish.
+            rowRepository.countFailedAttempt(row.getId(), MAX_ATTEMPTS,
+                    "The database could not save this row after " + MAX_ATTEMPTS + " tries");
             throw e;
         } catch (IllegalArgumentException | BadRequestException | ResourceNotFoundException e) {
             // Our own messages, written for the person who uploaded the file.

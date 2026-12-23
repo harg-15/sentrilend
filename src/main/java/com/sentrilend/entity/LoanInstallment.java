@@ -3,6 +3,7 @@ package com.sentrilend.entity;
 import com.sentrilend.enums.InstallmentStatus;
 import jakarta.persistence.*;
 import lombok.*;
+
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.ArrayList;
@@ -13,7 +14,11 @@ import java.util.List;
     @Index(name = "idx_installment_due_date", columnList = "due_date"),
     @Index(name = "idx_installment_loan_id", columnList = "loan_id")
 })
-@Data
+// Not @Data: its hashCode would go from installment to loan to installments
+// and back until the stack overflows. Same for every entity in this package.
+@Getter
+@Setter
+@ToString
 @Builder
 @NoArgsConstructor
 @AllArgsConstructor

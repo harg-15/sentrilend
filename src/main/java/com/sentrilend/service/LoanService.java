@@ -11,19 +11,27 @@ import com.sentrilend.exception.ResourceNotFoundException;
 import com.sentrilend.repository.*;
 import jakarta.persistence.criteria.Predicate;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.math.MathContext;
 import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
 public class LoanService {
+
+    /** 34 digits while calculating; money is rounded to 2 decimals only at the end. */
+    private static final MathContext PRECISION = MathContext.DECIMAL128;
 
     private final LoanRepository loanRepository;
     private final BorrowerRepository borrowerRepository;
@@ -61,19 +69,19 @@ public class LoanService {
 
     private void generateInstallmentSchedule(Loan loan) {
         BigDecimal principal = loan.getPrincipal();
-        double annualRate = loan.getInterestRate();
         int months = loan.getTenureMonths();
 
-        double monthlyRate = annualRate / 12.0 / 100.0;
+        BigDecimal monthlyRate = loan.getInterestRate().divide(BigDecimal.valueOf(1200), PRECISION);
 
         // EMI = P * r * (1+r)^n / ((1+r)^n - 1)
         BigDecimal emi;
-        if (monthlyRate == 0) {
+        if (monthlyRate.signum() == 0) {
             emi = principal.divide(BigDecimal.valueOf(months), 2, RoundingMode.HALF_UP);
         } else {
-            double factor = Math.pow(1 + monthlyRate, months);
-            double emiDouble = principal.doubleValue() * monthlyRate * factor / (factor - 1);
-            emi = BigDecimal.valueOf(emiDouble).setScale(2, RoundingMode.HALF_UP);
+            BigDecimal factor = BigDecimal.ONE.add(monthlyRate).pow(months, PRECISION);
+            emi = principal.multiply(monthlyRate).multiply(factor)
+                    .divide(factor.subtract(BigDecimal.ONE), PRECISION)
+                    .setScale(2, RoundingMode.HALF_UP);
         }
 
         BigDecimal outstandingPrincipal = principal;
@@ -82,7 +90,7 @@ public class LoanService {
         List<LoanInstallment> installments = new ArrayList<>();
         for (int i = 1; i <= months; i++) {
             BigDecimal interestComponent = outstandingPrincipal
-                    .multiply(BigDecimal.valueOf(monthlyRate))
+                    .multiply(monthlyRate)
                     .setScale(2, RoundingMode.HALF_UP);
 
             BigDecimal principalComponent;
@@ -125,11 +133,14 @@ public class LoanService {
         if (!borrowerRepository.existsById(borrowerId)) {
             throw new ResourceNotFoundException("Borrower not found: " + borrowerId);
         }
-        return loanRepository.findByBorrowerId(borrowerId).stream().map(this::mapToResponse).toList();
+        List<Loan> loans = loanRepository.findByBorrowerId(borrowerId);
+        Map<Long, BigDecimal> emis = emisOf(loans);
+        return loans.stream()
+                .map(loan -> mapToResponse(loan, emis.getOrDefault(loan.getId(), BigDecimal.ZERO))).toList();
     }
 
     @Transactional(readOnly = true)
-    public List<LoanResponse> getLoansWithFilters(LoanType type, LoanStatus status, RiskTier riskTier, Long officerId) {
+    public Page<LoanResponse> getLoansWithFilters(LoanType type, LoanStatus status, RiskTier riskTier, Long officerId, Pageable pageable) {
         Specification<Loan> spec = (root, query, cb) -> {
             List<Predicate> predicates = new ArrayList<>();
             if (type != null) predicates.add(cb.equal(root.get("loanType"), type));
@@ -138,7 +149,9 @@ public class LoanService {
             if (officerId != null) predicates.add(cb.equal(root.get("assignedOfficer").get("id"), officerId));
             return cb.and(predicates.toArray(new Predicate[0]));
         };
-        return loanRepository.findAll(spec).stream().map(this::mapToResponse).toList();
+        Page<Loan> loans = loanRepository.findAll(spec, pageable);
+        Map<Long, BigDecimal> emis = emisOf(loans.getContent());
+        return loans.map(loan -> mapToResponse(loan, emis.getOrDefault(loan.getId(), BigDecimal.ZERO)));
     }
 
     @Transactional(readOnly = true)
@@ -146,9 +159,11 @@ public class LoanService {
         if (!loanRepository.existsById(loanId)) {
             throw new ResourceNotFoundException("Loan not found: " + loanId);
         }
+        Map<Long, BigDecimal> paid = repaymentRepository.sumPaidByLoan(loanId).stream()
+                .collect(Collectors.toMap(RepaymentRepository.Paid::getInstallmentId, RepaymentRepository.Paid::getTotal));
         return installmentRepository.findByLoanIdOrderByInstallmentNumber(loanId).stream()
                 .map(inst -> {
-                    BigDecimal totalPaid = repaymentRepository.sumAmountPaidByInstallment(inst.getId());
+                    BigDecimal totalPaid = paid.getOrDefault(inst.getId(), BigDecimal.ZERO);
                     return InstallmentResponse.builder()
                             .id(inst.getId())
                             .loanId(loanId)
@@ -168,6 +183,16 @@ public class LoanService {
         if (loan.getInstallments() != null && !loan.getInstallments().isEmpty()) {
             emi = loan.getInstallments().get(0).getTotalAmount();
         }
+        return mapToResponse(loan, emi);
+    }
+
+    /** One query for all the loans, instead of loading every loan's whole schedule. */
+    private Map<Long, BigDecimal> emisOf(List<Loan> loans) {
+        return installmentRepository.findEmis(loans.stream().map(Loan::getId).toList()).stream()
+                .collect(Collectors.toMap(LoanInstallmentRepository.Emi::getLoanId, LoanInstallmentRepository.Emi::getAmount));
+    }
+
+    private LoanResponse mapToResponse(Loan loan, BigDecimal emi) {
         return LoanResponse.builder()
                 .id(loan.getId())
                 .borrowerId(loan.getBorrower().getId())

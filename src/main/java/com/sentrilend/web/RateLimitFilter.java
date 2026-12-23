@@ -6,6 +6,8 @@ import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
+import org.springframework.core.Ordered;
+import org.springframework.core.annotation.Order;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
@@ -23,7 +25,10 @@ import java.util.Map;
  * and what backs it (the DB connection pool, the ingestion pipeline), not
  * fairness between callers.
  */
+// Right after CorrelationIdFilter and before the security filters. Without an
+// order it runs last, so requests with no valid login would never be counted.
 @Component
+@Order(Ordered.HIGHEST_PRECEDENCE + 10)
 @RequiredArgsConstructor
 public class RateLimitFilter extends OncePerRequestFilter {
 

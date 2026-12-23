@@ -5,6 +5,7 @@ import com.sentrilend.enums.LoanType;
 import com.sentrilend.enums.RiskTier;
 import lombok.Builder;
 import lombok.Data;
+
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -17,7 +18,7 @@ public class LoanResponse {
     private String borrowerName;
     private LoanType loanType;
     private BigDecimal principal;
-    private Double interestRate;
+    private BigDecimal interestRate;
     private Integer tenureMonths;
     private LocalDate disbursementDate;
     private LoanStatus status;

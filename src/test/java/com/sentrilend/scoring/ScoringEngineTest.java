@@ -43,7 +43,7 @@ class ScoringEngineTest {
     private static Loan anyLoan() {
         return Loan.builder()
                 .principal(BigDecimal.valueOf(100000))
-                .interestRate(10.0)
+                .interestRate(BigDecimal.valueOf(10.0))
                 .tenureMonths(12)
                 .disbursementDate(LocalDate.now().minusMonths(3))
                 .status(LoanStatus.ACTIVE)

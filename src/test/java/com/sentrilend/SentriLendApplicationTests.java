@@ -1,9 +1,9 @@
 package com.sentrilend;
 
-import com.sentrilend.scoring.ScoringEngine;
 import com.sentrilend.entity.Loan;
 import com.sentrilend.entity.LoanInstallment;
 import com.sentrilend.enums.*;
+import com.sentrilend.scoring.ScoringEngine;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -42,7 +42,7 @@ class SentriLendApplicationTests {
     void scoringEngineReturns100ForLoanWithNoInstallments() {
         Loan loan = Loan.builder()
                 .principal(BigDecimal.valueOf(100000))
-                .interestRate(10.0)
+                .interestRate(BigDecimal.valueOf(10.0))
                 .tenureMonths(12)
                 .disbursementDate(LocalDate.now().minusMonths(1))
                 .status(LoanStatus.ACTIVE)
@@ -57,7 +57,7 @@ class SentriLendApplicationTests {
     void scoringEngineScoresCappedBetween0And100() {
         Loan loan = Loan.builder()
                 .principal(BigDecimal.valueOf(500000))
-                .interestRate(8.5)
+                .interestRate(BigDecimal.valueOf(8.5))
                 .tenureMonths(24)
                 .disbursementDate(LocalDate.now().minusMonths(6))
                 .status(LoanStatus.ACTIVE)

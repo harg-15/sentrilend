@@ -2,13 +2,16 @@ package com.sentrilend.entity;
 
 import jakarta.persistence.*;
 import lombok.*;
+
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 
 @Entity
 @Table(name = "repayments")
-@Data
+@Getter
+@Setter
+@ToString
 @Builder
 @NoArgsConstructor
 @AllArgsConstructor
@@ -44,8 +47,8 @@ public class Repayment {
     @Builder.Default
     private Boolean isPartial = false;
 
-    // Set only by recordRepaymentIdempotent (external, e.g. gateway-sourced
-    // repayments) — null for manual entries via POST /api/repayments. See
+    // Set only by recordRepaymentIdempotent — null for payments sent to
+    // POST /api/repayments without a reference. See
     // V3__repayment_idempotency.sql for the uniqueness guarantee this backs.
     @Column(name = "external_reference_id")
     private String externalReferenceId;

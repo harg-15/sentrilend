@@ -67,6 +67,16 @@ async function api(path, options = {}) {
   return body;
 }
 
+/** The server sends loans a page at a time; the search and the counts here need all of them. */
+async function allLoans(filter = '') {
+  const size = 200, loans = [];
+  for (let page = 0; ; page++) {
+    const part = await api(`/loans?page=${page}&size=${size}${filter}`);
+    loans.push(...part);
+    if (part.length < size) return loans;
+  }
+}
+
 const problem = e => h('p', { class: 'message', role: 'alert' }, e.message);
 const tierLabel = tier => h('span', { class: tier }, h('span', { class: 'dot' }), TIER_NAME[tier]);
 
@@ -259,7 +269,7 @@ async function openLoan(loan) {
 }
 
 async function showLoans(show) {
-  const loans = await api('/loans');
+  const loans = await allLoans();
   const list = h('div', {});
   const tier = h('select', { onchange: draw }, h('option', { value: '' }, 'All'), TIERS.map(t => h('option', { value: t }, TIER_NAME[t])));
   const name = h('input', { type: 'search', oninput: draw });
@@ -330,7 +340,7 @@ function trend(history) {
 async function showPortfolio(show) {
   const [latest, history, loans] = await Promise.all([
     api('/portfolio/latest').catch(e => { if (e.status === 404) return null; throw e; }), // no nightly run yet
-    api('/portfolio/history'), api('/loans?status=ACTIVE')]);
+    api('/portfolio/history'), allLoans('&status=ACTIVE')]);
   if (!latest || !loans.length) {
     show(...page('Nothing to show yet', 'The portfolio appears here after the first nightly run with active loans.'));
     return;
@@ -383,7 +393,7 @@ async function showAlerts(show) {
 
 /** A realistic file: payments for real installments, one repeated line and two broken ones. */
 async function sampleFile() {
-  const loans = (await api('/loans?status=ACTIVE')).filter(l => l.riskTier === 'STANDARD').sort(() => Math.random() - 0.5).slice(0, 6);
+  const loans = (await allLoans('&status=ACTIVE')).filter(l => l.riskTier === 'STANDARD').sort(() => Math.random() - 0.5).slice(0, 6);
   if (!loans.length) throw new Error('There are no active loans to make a sample from.');
   const schedules = await Promise.all(loans.map(l => api(`/loans/${l.id}/installments`)));
   const today = isoToday();

@@ -4,11 +4,14 @@ import com.sentrilend.enums.AlertStatus;
 import com.sentrilend.enums.RiskTier;
 import jakarta.persistence.*;
 import lombok.*;
+
 import java.time.LocalDateTime;
 
 @Entity
-@Table(name = "risk_alerts")
-@Data
+@Table(name = "risk_alerts", indexes = @Index(name = "idx_risk_alerts_loan_id", columnList = "loan_id"))
+@Getter
+@Setter
+@ToString
 @Builder
 @NoArgsConstructor
 @AllArgsConstructor

@@ -17,10 +17,10 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.context.ConfigurableApplicationContext;
-import org.testcontainers.postgresql.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.EnabledIfDockerAvailable;
 import org.testcontainers.junit.jupiter.Testcontainers;
+import org.testcontainers.postgresql.PostgreSQLContainer;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -143,7 +143,7 @@ class ScoringSchedulerLockTest {
                 .panNumber(("RC" + uniqueSuffix).toUpperCase().substring(0, 10))
                 .address("Test")
                 .dateOfBirth(LocalDate.of(1990, 1, 1))
-                .annualIncome(500000.0)
+                .annualIncome(BigDecimal.valueOf(500000.0))
                 .employmentType("SALARIED")
                 .build();
         borrowerRepository.save(borrower);
@@ -157,7 +157,7 @@ class ScoringSchedulerLockTest {
                 .borrower(borrower)
                 .loanType(LoanType.PERSONAL_LOAN)
                 .principal(BigDecimal.valueOf(1100))
-                .interestRate(12.0)
+                .interestRate(BigDecimal.valueOf(12.0))
                 .tenureMonths(1)
                 .disbursementDate(LocalDate.now().minusMonths(2))
                 .status(LoanStatus.ACTIVE)

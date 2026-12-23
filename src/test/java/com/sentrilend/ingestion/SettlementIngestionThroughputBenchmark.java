@@ -179,7 +179,7 @@ class SettlementIngestionThroughputBenchmark {
                 .panNumber("BENCH00001")
                 .address("Benchmark Address")
                 .dateOfBirth(LocalDate.of(1990, 1, 1))
-                .annualIncome(1_000_000.0)
+                .annualIncome(BigDecimal.valueOf(1_000_000.0))
                 .employmentType("SALARIED")
                 .build();
         borrowerRepository.save(borrower);
@@ -188,7 +188,7 @@ class SettlementIngestionThroughputBenchmark {
                 .borrower(borrower)
                 .loanType(LoanType.PERSONAL_LOAN)
                 .principal(BigDecimal.valueOf(1_000_000))
-                .interestRate(10.0)
+                .interestRate(BigDecimal.valueOf(10.0))
                 .tenureMonths(1)
                 .disbursementDate(LocalDate.now().minusMonths(1))
                 .status(LoanStatus.ACTIVE)

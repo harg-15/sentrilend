@@ -9,10 +9,13 @@ import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import io.github.resilience4j.retry.Retry;
 import io.github.resilience4j.retry.RetryRegistry;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 
+import java.net.http.HttpClient;
+import java.time.Duration;
 import java.util.function.Supplier;
 
 /**
@@ -39,7 +42,13 @@ public class PaymentGatewayClientImpl implements PaymentGatewayClient {
                                      CircuitBreakerRegistry circuitBreakerRegistry,
                                      RetryRegistry retryRegistry,
                                      BulkheadRegistry bulkheadRegistry) {
+        // Without limits a gateway that accepts the call and then says nothing
+        // would hold the thread for ever, and never count as a failure.
+        JdkClientHttpRequestFactory http = new JdkClientHttpRequestFactory(HttpClient.newBuilder()
+                .version(HttpClient.Version.HTTP_1_1).connectTimeout(Duration.ofSeconds(1)).build());
+        http.setReadTimeout(Duration.ofSeconds(2));
         this.restClient = restClientBuilder
+                .requestFactory(http)
                 .baseUrl(environment.getProperty("payment.gateway.base-url", "http://localhost:9999"))
                 .build();
         this.circuitBreaker = circuitBreakerRegistry.circuitBreaker(INSTANCE_NAME);

@@ -19,32 +19,32 @@ public interface SettlementBatchRepository extends JpaRepository<SettlementBatch
             SELECT b.id FROM SettlementBatch b
             WHERE b.status IN (com.sentrilend.enums.SettlementBatchStatus.RECEIVED,
                                com.sentrilend.enums.SettlementBatchStatus.PROCESSING)
-              AND (b.leaseUntil IS NULL OR b.leaseUntil < :now)
+              AND (b.leaseUntil IS NULL OR b.leaseUntil < local datetime)
             ORDER BY b.id""")
-    List<Long> findUnownedUnfinishedIds(@Param("now") LocalDateTime now);
+    List<Long> findUnownedUnfinishedIds();
 
     /**
      * Takes ownership of a batch. One atomic UPDATE, so when several workers
-     * try at once exactly one gets 1 back and the others get 0.
+     * try at once exactly one gets 1 back and the others get 0. Leases use the
+     * database's clock, because the clocks of two app servers can differ.
      */
     @Transactional
     @Modifying
     @Query("""
             UPDATE SettlementBatch b
             SET b.status = com.sentrilend.enums.SettlementBatchStatus.PROCESSING,
-                b.leaseOwner = :owner, b.leaseUntil = :until
+                b.leaseOwner = :owner, b.leaseUntil = local datetime + :seconds second
             WHERE b.id = :id
               AND b.status IN (com.sentrilend.enums.SettlementBatchStatus.RECEIVED,
                                com.sentrilend.enums.SettlementBatchStatus.PROCESSING)
-              AND (b.leaseUntil IS NULL OR b.leaseUntil < :now)""")
-    int claim(@Param("id") Long id, @Param("owner") String owner,
-              @Param("now") LocalDateTime now, @Param("until") LocalDateTime until);
+              AND (b.leaseUntil IS NULL OR b.leaseUntil < local datetime)""")
+    int claim(@Param("id") Long id, @Param("owner") String owner, @Param("seconds") long seconds);
 
     /** Extends the lease; returns 0 if another worker has taken the batch over. */
     @Transactional
     @Modifying
-    @Query("UPDATE SettlementBatch b SET b.leaseUntil = :until WHERE b.id = :id AND b.leaseOwner = :owner")
-    int renewLease(@Param("id") Long id, @Param("owner") String owner, @Param("until") LocalDateTime until);
+    @Query("UPDATE SettlementBatch b SET b.leaseUntil = local datetime + :seconds second WHERE b.id = :id AND b.leaseOwner = :owner")
+    int renewLease(@Param("id") Long id, @Param("owner") String owner, @Param("seconds") long seconds);
 
     @Transactional
     @Modifying

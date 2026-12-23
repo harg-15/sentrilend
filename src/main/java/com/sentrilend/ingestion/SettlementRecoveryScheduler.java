@@ -5,8 +5,6 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
-import java.time.LocalDateTime;
-
 /**
  * Finishes uploads whose worker died. Runs shortly after startup and then
  * regularly. No ShedLock needed: if several instances find the same batch,
@@ -22,6 +20,6 @@ public class SettlementRecoveryScheduler {
     @Scheduled(initialDelayString = "${settlement.ingestion.recovery-initial-delay-ms:5000}",
             fixedDelayString = "${settlement.ingestion.recovery-interval-ms:15000}")
     public void resumeUnfinishedBatches() {
-        batchRepository.findUnownedUnfinishedIds(LocalDateTime.now()).forEach(ingestionService::processInBackground);
+        batchRepository.findUnownedUnfinishedIds().forEach(ingestionService::processInBackground);
     }
 }

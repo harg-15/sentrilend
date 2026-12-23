@@ -5,6 +5,7 @@ import com.sentrilend.enums.LoanType;
 import com.sentrilend.enums.RiskTier;
 import jakarta.persistence.*;
 import lombok.*;
+
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -12,8 +13,10 @@ import java.util.ArrayList;
 import java.util.List;
 
 @Entity
-@Table(name = "loans")
-@Data
+@Table(name = "loans", indexes = @Index(name = "idx_loans_borrower_id", columnList = "borrower_id"))
+@Getter
+@Setter
+@ToString
 @Builder
 @NoArgsConstructor
 @AllArgsConstructor
@@ -37,8 +40,8 @@ public class Loan {
     @Column(nullable = false, precision = 15, scale = 2)
     private BigDecimal principal;
 
-    @Column(name = "interest_rate", nullable = false)
-    private Double interestRate;
+    @Column(name = "interest_rate", nullable = false, precision = 6, scale = 4)
+    private BigDecimal interestRate;
 
     @Column(name = "tenure_months", nullable = false)
     private Integer tenureMonths;

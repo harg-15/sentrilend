@@ -8,9 +8,10 @@ import com.sentrilend.exception.ResourceNotFoundException;
 import com.sentrilend.repository.BorrowerRepository;
 import com.sentrilend.repository.LoanRepository;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import java.util.List;
 
 @Service
 @RequiredArgsConstructor
@@ -51,8 +52,8 @@ public class BorrowerService {
     }
 
     @Transactional(readOnly = true)
-    public List<BorrowerResponse> getAllBorrowers() {
-        return borrowerRepository.findAll().stream().map(this::mapToResponse).toList();
+    public Page<BorrowerResponse> getBorrowers(Pageable pageable) {
+        return borrowerRepository.findAll(pageable).map(this::mapToResponse);
     }
 
     @Transactional
@@ -84,13 +85,19 @@ public class BorrowerService {
         borrowerRepository.deleteById(id);
     }
 
+    /** A tax ID is enough to misuse someone's identity, so only its last four characters leave the server. */
+    private static String maskPan(String pan) {
+        int hidden = Math.max(pan.length() - 4, 0);
+        return "*".repeat(hidden) + pan.substring(hidden);
+    }
+
     private BorrowerResponse mapToResponse(Borrower b) {
         return BorrowerResponse.builder()
                 .id(b.getId())
                 .fullName(b.getFullName())
                 .email(b.getEmail())
                 .phone(b.getPhone())
-                .panNumber(b.getPanNumber())
+                .panNumber(maskPan(b.getPanNumber()))
                 .dateOfBirth(b.getDateOfBirth())
                 .address(b.getAddress())
                 .employmentType(b.getEmploymentType())

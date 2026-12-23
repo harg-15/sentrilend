@@ -44,13 +44,17 @@ public class LoanController {
 
     @GetMapping
     @PreAuthorize("hasAnyRole('LOAN_OFFICER', 'RISK_ANALYST', 'ADMIN')")
-    @Operation(summary = "Filter loans by type, status, risk tier, or assigned officer")
+    @Operation(summary = "Filter loans by type, status, risk tier, or assigned officer, one page at a time",
+            description = "The X-Total-Count header says how many match in all.")
     public ResponseEntity<List<LoanResponse>> getLoans(
             @RequestParam(required = false) LoanType loanType,
             @RequestParam(required = false) LoanStatus status,
             @RequestParam(required = false) RiskTier riskTier,
-            @RequestParam(required = false) Long officerId) {
-        return ResponseEntity.ok(loanService.getLoansWithFilters(loanType, status, riskTier, officerId));
+            @RequestParam(required = false) Long officerId,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "100") int size) {
+        return Paging.response(loanService.getLoansWithFilters(
+                loanType, status, riskTier, officerId, Paging.byId(page, size)));
     }
 
     @GetMapping("/borrower/{borrowerId}")

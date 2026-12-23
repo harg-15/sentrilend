@@ -20,6 +20,7 @@ import java.util.concurrent.ExecutorService;
 
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
@@ -62,7 +63,7 @@ class SettlementIngestionServiceTest {
 
     @Test
     void batchOwnedByAnotherWorker_isLeftAlone() {
-        when(batchRepository.claim(eq(7L), any(), any(), any())).thenReturn(0);
+        when(batchRepository.claim(eq(7L), any(), anyLong())).thenReturn(0);
 
         service.processBatch(7L);
 

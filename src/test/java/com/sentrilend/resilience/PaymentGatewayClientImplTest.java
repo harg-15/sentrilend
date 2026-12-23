@@ -128,4 +128,16 @@ class PaymentGatewayClientImplTest {
 
         assertThat(result.status()).isEqualTo(PaymentVerificationResult.Status.FAILED);
     }
+
+    @Test
+    void gatewayThatAcceptsTheCallButNeverAnswers_isGivenUpOn() {
+        wireMock.stubFor(get(urlEqualTo("/verify/gw-ref-silent"))
+                .willReturn(okJson("{\"verified\":true}").withFixedDelay(15_000)));
+
+        long start = System.nanoTime();
+        PaymentVerificationResult result = buildClient(1, 10, 5).verifySettlement("gw-ref-silent");
+
+        assertThat(result.status()).isEqualTo(PaymentVerificationResult.Status.UNAVAILABLE);
+        assertThat(Duration.ofNanos(System.nanoTime() - start)).isLessThan(Duration.ofSeconds(6));
+    }
 }

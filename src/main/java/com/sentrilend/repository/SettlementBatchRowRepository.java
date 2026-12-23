@@ -28,4 +28,20 @@ public interface SettlementBatchRowRepository extends JpaRepository<SettlementBa
             UPDATE SettlementBatchRow r SET r.status = :status, r.errorMessage = :error
             WHERE r.id = :id AND r.status = com.sentrilend.enums.SettlementRowStatus.PENDING""")
     int finishRow(@Param("id") Long id, @Param("status") SettlementRowStatus status, @Param("error") String error);
+
+    /**
+     * Counts a try that hit a temporary database error, and gives up on the
+     * row at the {@code max}th one. If the database is down this update fails
+     * too, so an outage doesn't use up the tries.
+     */
+    @Transactional
+    @Modifying
+    @Query("""
+            UPDATE SettlementBatchRow r
+            SET r.attempts = r.attempts + 1,
+                r.status = CASE WHEN r.attempts + 1 >= :max
+                           THEN com.sentrilend.enums.SettlementRowStatus.FAILED ELSE r.status END,
+                r.errorMessage = CASE WHEN r.attempts + 1 >= :max THEN :error ELSE r.errorMessage END
+            WHERE r.id = :id AND r.status = com.sentrilend.enums.SettlementRowStatus.PENDING""")
+    int countFailedAttempt(@Param("id") Long id, @Param("max") int max, @Param("error") String error);
 }

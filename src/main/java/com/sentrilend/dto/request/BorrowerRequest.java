@@ -2,6 +2,8 @@ package com.sentrilend.dto.request;
 
 import jakarta.validation.constraints.*;
 import lombok.Data;
+
+import java.math.BigDecimal;
 import java.time.LocalDate;
 
 @Data
@@ -19,6 +21,6 @@ public class BorrowerRequest {
     private String address;
     @NotBlank
     private String employmentType;
-    @PositiveOrZero
-    private Double annualIncome;
+    @PositiveOrZero @Digits(integer = 13, fraction = 2)
+    private BigDecimal annualIncome;
 }
